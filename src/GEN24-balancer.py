@@ -8,20 +8,23 @@ import time
 from abc import abstractmethod
 from configparser import ConfigParser
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime as dt, timezone, timedelta
 from enum import Enum
 from logging.handlers import TimedRotatingFileHandler
 from operator import attrgetter
 from queue import Queue
 from threading import Thread, Semaphore, Event
-from typing import Any, List, Tuple
+from typing import Any, List
 
 import ariston
 import openmeteo_requests
 from ariston.const import LuxPlantMode
 import requests_cache
+from dateutil import tz
 from retry_requests import retry
 from sunspec2.modbus.client import SunSpecModbusClientDeviceTCP, SunSpecModbusClientException
+
+DureePrevisionPassee = 8
 
 QuartHeureParHeure:int = 4
 
@@ -291,7 +294,7 @@ class PrevisionMeteo:
                 "tilt": 44,
                 "azimuth": -55,
                 "forecast_minutely_15": duree,
-                "past_minutely_15": 8,
+                "past_minutely_15": DureePrevisionPassee,
             }
             reponses = self.openmeteo.weather_api(url, params=params)
 
@@ -306,7 +309,7 @@ class PrevisionMeteo:
                 prevision : Prevision = Prevision(datation, temperature, vitesse_vent, irradiance, jour)
                 self.previsions.append(prevision)
                 if heure == 0 and jour:
-                    self.heure_coucher = datetime.fromtimestamp(datation).timetuple().tm_hour
+                    self.heure_coucher = dt.fromtimestamp(datation).timetuple().tm_hour
 
         except Exception as e:
             logger.error(f"Erreur Open-Meteo : {e}")
@@ -455,7 +458,7 @@ class Stockage:
                 VALUES (:jour_annee, :heure, :energie_produite, :energie_consommee, :energie_injectee)
                 ''',
                 {
-                    "jour_annee": datetime.fromtimestamp(cumuls.datation, timezone.utc).timetuple().tm_yday,
+                    "jour_annee": dt.fromtimestamp(cumuls.datation, timezone.utc).timetuple().tm_yday,
                     "heure": cumuls.datation % SecondesParJour,
                     "energie_produite": cumuls.produite,
                     "energie_consommee": cumuls.consommee,
@@ -471,7 +474,7 @@ class Stockage:
     def definir_energies(self, datation:int, periode:int):
         try:
             self.semaphore.acquire()
-            jour = datetime.fromtimestamp(datation, timezone.utc).timetuple().tm_yday
+            jour = dt.fromtimestamp(datation, timezone.utc).timetuple().tm_yday
             heure = datation % SecondesParJour
             curseur = self.connexion.cursor()
             curseur.execute(
@@ -549,12 +552,12 @@ class Stockage:
                         )
                         ''',
                         {
-                            "jour_annee": datetime.fromtimestamp(prevision.datation, tz=timezone.utc).timetuple().tm_yday,
+                            "jour_annee": dt.fromtimestamp(prevision.datation, tz=timezone.utc).timetuple().tm_yday,
                             "heure": prevision.datation % SecondesParJour,
                             "temperature": prevision.temperature,
                             "irradiance": prevision.irradiance,
                             "vitesse_vent": prevision.vitesse_vent,
-                            "mise_a_jour": datetime.now(tz=timezone.utc).timestamp()
+                            "mise_a_jour": dt.now(tz=timezone.utc).timestamp()
                         }
                     )
 
@@ -586,7 +589,7 @@ class Equipement(TacheFile):
     def __init__(self):
         TacheFile.__init__(self)
         self.puissance_max:float = 0.0
-        self.heure_modif:int = int(datetime.now(tz=timezone.utc).timestamp())
+        self.heure_modif:int = int(dt.now(tz=timezone.utc).timestamp())
         self.priorite:int = 1
         self.marge_activation:float = 0.0
         self.demande_energie:float = 0.0
@@ -744,10 +747,10 @@ class EquipementAriston(EquipementToutOuRien):
                 self.semaphore.acquire()
                 match action.commande:
                     case 'temperature_max':
-                        logger.info(f"{__class__} : consigne temperature = {action.valeur}")
+                        logger.info(f"{__class__.__name__} : consigne temperature = {action.valeur}")
                         self.equipt.api.set_evo_temperature(self.gateway,float(action.valeur))
                     case 'mode':
-                        logger.info(f"{__class__} : mode = {action.valeur}")
+                        logger.info(f"{__class__.__name__} : mode = {action.valeur}")
                         if not self.equipt.water_heater_mode_value == LuxPlantMode.BOOST:
                             self.equipt.api.set_evo_mode(self.gateway,action.valeur)
                     case 'suivi':
@@ -780,11 +783,13 @@ class Repartiteur(TacheFile):
             periode:List[int] = []
             for horaire_str in periode_str:
                 horaire = time.strptime(horaire_str, "%H:%M")
-                periode.append(horaire.tm_hour*SecondesParHeure+horaire.tm_min*SecondesParMinute)
+                periode.append(horaire.tm_hour * SecondesParHeure + horaire.tm_min * SecondesParMinute)
             self.heures_creuses.append(periode)
         self.equipements = []
         self.puissance_installee:float = 0.0
-        self.periodes_energie:List[PeriodeEnergie] = [PeriodeEnergie(0,SecondesParJour,ModeEnergie.SolairePur)]
+        self.irradiance_moyenne :float = 0.0
+        self.periodes_energie:List[PeriodeEnergie] = [PeriodeEnergie(0,SecondesParJour,ModeEnergie.HeureCreuseEtSolaire)]
+        self.mode_courant:ModeEnergie = None
         self.semaphore = Semaphore()
 
     def configurer(self):
@@ -825,9 +830,10 @@ class Repartiteur(TacheFile):
                     case list.__name__:
                         # Planifier l'utilisation de l'énergie entre le lever et le coucher du soleil
                         previsions:List[PrevisionMeteo] = copy.deepcopy(donnees)
-                        if len(previsions) > 8 and previsions[8].jour:
+                        if len(previsions) > DureePrevisionPassee and previsions[DureePrevisionPassee].jour:
                             energies = self.estimer_production(previsions)
-                            self.planifier(energies)
+                            if len(energies) > 0:
+                                self.planifier(energies)
             except Exception as e:
                 logger.error(f"Tache Répartiteur : {e}")
             finally:
@@ -855,7 +861,9 @@ class Repartiteur(TacheFile):
                     puissance_disponible = configuration.puissance_abonnement + puissances.onduleur - puissances.compteur
                 case ModeEnergie.HeureCreuseMajoritaire:
                     puissance_disponible = configuration.puissance_abonnement - puissances.compteur
-        logger.debug(f"Mode énergie : {mode_energie}, puissance : {puissance_disponible}")
+            if not self.mode_courant == mode_energie:
+                self.mode_courant = mode_energie
+                logger.info(f"Mode énergie : {mode_energie}, puissance : {puissance_disponible}")
         return puissance_disponible
 
     def repartir(self,puissances:Puissances):
@@ -881,8 +889,12 @@ class Repartiteur(TacheFile):
         :returns: Liste de l'énergie solaire estimée par 1/4 h et de l'énergie disponible par abonnement
         """
         energies = {}
-        maintenant = datetime.now(timezone.utc).timestamp()
-        try:
+        maintenant = dt.now(timezone.utc).timestamp()
+        irradiance_moyenne = sum(prevision.irradiance for prevision in previsions) / len(previsions)
+        if len(previsions) == HeuresParJour * QuartHeureParHeure + DureePrevisionPassee:
+            self.irradiance_moyenne = irradiance_moyenne
+
+        if irradiance_moyenne > self.irradiance_moyenne /2:
             for prevision in previsions:
                 # Ignorer les prévisions passées
                 if prevision.datation >= maintenant - SecondesParQuartHeure:
@@ -891,18 +903,21 @@ class Repartiteur(TacheFile):
                     energies[energie.heure] = energie
 
             tranche_heure_creuse = configuration.puissance_abonnement / QuartHeureParHeure
+            minuit = dt.now().replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=tz.tzlocal())
             for periode in self.heures_creuses:
-                for datation in range(periode[0], periode[1], SecondesParQuartHeure):
+                for heure_creuse in range(periode[0], periode[1], SecondesParQuartHeure):
+                    # Convertir les heures creuses en UTC
+                    heure_creuse_locale = minuit + timedelta(seconds=heure_creuse)
+                    heure_creuse_utc = heure_creuse_locale.astimezone(tz.tzutc())
+                    horaire_utc = heure_creuse_utc.timestamp() % SecondesParJour
                     # Aligner les periodes heures creuses avec les periodes de prevision
-                    heure = (datation // SecondesParQuartHeure) * SecondesParQuartHeure
-                    if heure in energies:
+                    horaire_utc = (horaire_utc // SecondesParQuartHeure) * SecondesParQuartHeure
+                    if horaire_utc in energies:
                         # Ajouter l'énergie de l'abonnement à l'énergie solaire en periode solaire
-                        energies[heure].heures_creuses = tranche_heure_creuse
+                        energies[horaire_utc].heures_creuses = tranche_heure_creuse
                     else:
                         # Ajouter les plages d'heure creuse hors période solaire
-                        energies[heure] = Energie(heure, 0.0, tranche_heure_creuse, 0.0)
-        except Exception as e:
-            logger.error(f"Estimation de la production :{e}")
+                        energies[horaire_utc] = Energie(horaire_utc, 0.0, tranche_heure_creuse, 0.0)
         return list(energies.values())
 
     def planifier(self, energies:List[Energie]):
@@ -955,7 +970,7 @@ class Repartiteur(TacheFile):
                     self.periodes_energie.append(PeriodeEnergie(periode[0],periode[1],ModeEnergie.HeureCreuseEtSolaire))
                     debut_periode = periode[1]
                 self.periodes_energie.append(PeriodeEnergie(debut_periode,SecondesParJour,ModeEnergie.HeureCreuseMajoritaire))
-        logger.info(f"Periodes energie : {self.periodes_energie}")
+        logger.debug(f"Periodes energie : {self.periodes_energie}")
 
 
 class SuiviPeriodique(TacheArretable):
@@ -977,14 +992,14 @@ class SuiviPuissance(SuiviPeriodique):
         '''Tache de suivi de la puissance W en SunSpec/ModBus'''
         logger.info("Lancement de la tache de suivi de la puissance")
 
-        maintenant = datetime.now(tz=timezone.utc).timestamp()
+        maintenant = dt.now(tz=timezone.utc).timestamp()
         echeance = (maintenant // self.periode) * self.periode
         while not self.arret.is_set():
-            maintenant = datetime.now(tz=timezone.utc).timestamp()
+            maintenant = dt.now(tz=timezone.utc).timestamp()
             echeance += self.periode
             delai = echeance - maintenant
             logger.debug(
-                f"Puissance - prochaine échéance: {datetime.fromtimestamp(echeance).strftime('%Y-%m-%d %H:%M:%S')}")
+                f"Puissance - prochaine échéance: {dt.fromtimestamp(echeance).strftime('%Y-%m-%d %H:%M:%S')}")
             try:
                 self.arret.wait(delai)
                 # Récupérer le puissance mesurée par le l'onduleur et le compteur
@@ -1011,14 +1026,14 @@ class SuiviEnergie(SuiviPeriodique):
         '''Tache de suivi de l'énergie Wh en SunSpec/ModBus'''
         logger.info("Lancement de la tache de suivi de l'energie")
         # Cadencer le suivi de l'énergie
-        maintenant = datetime.now(tz=timezone.utc).timestamp()
+        maintenant = dt.now(tz=timezone.utc).timestamp()
         echeance = (maintenant // self.periode) * self.periode
         while not self.arret.is_set():
-            maintenant = datetime.now(tz=timezone.utc).timestamp()
+            maintenant = dt.now(tz=timezone.utc).timestamp()
             echeance += self.periode
             delai = echeance - maintenant
             logger.debug(
-                f"Energie - prochaine échéance: {datetime.fromtimestamp(echeance).strftime('%Y-%m-%d %H:%M:%S')}")
+                f"Energie - prochaine échéance: {dt.fromtimestamp(echeance).strftime('%Y-%m-%d %H:%M:%S')}")
             try:
                 self.arret.wait(delai)
                 # Récupérer l'énergie mesuré par l'onduleur et le compteur
@@ -1038,7 +1053,7 @@ class SuiviEnergie(SuiviPeriodique):
 
 class SuiviMeteo(SuiviPeriodique):
     def __init__(self, duree_calcul:int, meteo:PrevisionMeteo, stockage:TacheFile, repartiteur:TacheFile):
-        SuiviPeriodique.__init__(self,SecondesParQuartHeure)
+        SuiviPeriodique.__init__(self,SecondesParHeure)
         self.duree_calcul = duree_calcul
         self.meteo:PrevisionMeteo = meteo
         self.stockage:TacheFile = stockage
@@ -1052,15 +1067,15 @@ class SuiviMeteo(SuiviPeriodique):
         """
         logger.info("Lancement de la tache de suivi de la meteo")
         # Cadencer les prévisions météo
-        maintenant = datetime.now(tz=timezone.utc).timestamp()
+        maintenant = dt.now(tz=timezone.utc).timestamp()
         echeance = (maintenant // self.periode) * self.periode
         echeance += self.duree_calcul
         while not self.arret.is_set():
-            maintenant = datetime.now(tz=timezone.utc).timestamp()
-            logger.debug(f"Previsions - maintenant: {datetime.fromtimestamp(maintenant).strftime('%Y-%m-%d %H:%M:%S')}")
+            maintenant = dt.now(tz=timezone.utc).timestamp()
+            logger.debug(f"Previsions - maintenant: {dt.fromtimestamp(maintenant).strftime('%Y-%m-%d %H:%M:%S')}")
             # Recupérer les prévisions au lancement
             try:
-                self.meteo.lire_previsions(datetime.fromtimestamp(maintenant).timetuple().tm_hour)
+                self.meteo.lire_previsions(dt.fromtimestamp(maintenant).timetuple().tm_hour)
                 # Déclencher le stockage des prévisions météo
                 if self.stockage:
                     self.stockage.queue.put(self.meteo.previsions)
@@ -1069,7 +1084,7 @@ class SuiviMeteo(SuiviPeriodique):
                     self.repartiteur.queue.put(self.meteo.previsions)
                 echeance += self.periode
                 logger.debug(
-                    f"Previsions - prochaine échéance: {datetime.fromtimestamp(echeance).strftime('%Y-%m-%d %H:%M:%S')}")
+                    f"Previsions - prochaine échéance: {dt.fromtimestamp(echeance).strftime('%Y-%m-%d %H:%M:%S')}")
                 delai = echeance - maintenant
                 self.arret.wait(delai)
             except Exception as e:
