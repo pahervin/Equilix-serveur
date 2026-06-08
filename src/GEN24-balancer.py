@@ -65,7 +65,7 @@ class Cumuls:
     injectee:float
 
 @dataclass
-class Puissances:
+class Puissance:
     datation:int
     onduleur:float
     compteur:float
@@ -149,7 +149,7 @@ class Configuration:
         self.periode_puissance:int =  int(self.parser["compteur"].get("periode_suivi", 10))
         self.meteo_url =  self.parser["meteo"].get("url", f"https://api.open_meteo.com/v1/forecast")
         self.periode_prevision:int =  int(self.parser["meteo"].get("periode_suivi", SecondesParHeure))
-        self.calcul_prevision:int = int(self.parser["meteo"].get("calcul_suivi", 0 * SecondesParMinute))
+        self.calcul_prevision:int = int(self.parser["meteo"].get("calcul_suivi", 40 * SecondesParMinute))
         self.latitude:float =  float(self.parser["installation"].get("latitude", 48.44059))
         self.longitude:float =  float(self.parser["installation"].get("longitude", -4.62259))
         self.inclinaison:int =  int(self.parser["installation"].get("inclinaison", 44))
@@ -424,7 +424,7 @@ class Stockage:
         self.connexion.commit()
         self.semaphore.release()
 
-    def stocker_puissances(self, puissances:Puissances):
+    def stocker_puissances(self, puissance:Puissance):
         try:
             self.semaphore.acquire()
             curseur = self.connexion.cursor()
@@ -436,9 +436,9 @@ class Stockage:
                 VALUES (:heure, :puissance_onduleur, :puissance_compteur)
                 ''',
                 {
-                    "heure": puissances.datation % SecondesParJour,
-                    "puissance_onduleur": puissances.onduleur,
-                    "puissance_compteur": puissances.compteur
+                    "heure": puissance.datation % SecondesParJour,
+                    "puissance_onduleur": puissance.onduleur,
+                    "puissance_compteur": puissance.compteur
                 }
             )
             self.connexion.commit()
@@ -728,7 +728,6 @@ class EquipementAriston(EquipementToutOuRien):
         try:
             if puissance_reservable > 0.0 and self.temperature_consigne < self.temperature_max:
                 action = EquipementToutOuRien.Action('temperature_max',self.temperature_max)
-                logger.info(f"{__name__} : temperature = {action.valeur}")
                 self.queue.put(action)
         except Exception as e:
             logger.error(f"{__class__}.{__name__} : {e}")
@@ -825,7 +824,7 @@ class Repartiteur(TacheFile):
                 donnees = self.queue.get()
                 self.semaphore.acquire()
                 match type(donnees).__name__:
-                    case Puissances.__name__:
+                    case Puissance.__name__:
                         self.repartir(donnees)
                     case list.__name__:
                         # Planifier l'utilisation de l'énergie entre le lever et le coucher du soleil
@@ -840,40 +839,43 @@ class Repartiteur(TacheFile):
                 self.semaphore.release()
         logger.info("Tache répartiteur arrêtée")
 
-    def evaluer_disponibilite(self, puissances:Puissances):
+    def evaluer_disponibilite(self, puissance:Puissance):
         # La puissance disponible est négative en cas de surconsommation par rapport à la planification
         puissance_disponible:float = 0.0
-        if puissances.compteur > self.puissance_abonnement:
-            puissance_disponible = self.puissance_abonnement - puissances.compteur
+        if puissance.compteur > self.puissance_abonnement:
+            puissance_disponible = self.puissance_abonnement - puissance.compteur
         else:
             mode_energie:ModeEnergie = ModeEnergie.SolairePur
             for periode_energie in self.periodes_energie:
-                if periode_energie.debut <= puissances.datation % SecondesParJour < periode_energie.fin:
+                if periode_energie.debut <= puissance.datation % SecondesParJour < periode_energie.fin:
                     mode_energie = periode_energie.mode_energie
                     break
             match mode_energie:
                 case ModeEnergie.SolairePur:
                     # En solaire pur les équipements ne doivent pas puisser sur le reseau
-                    puissance_disponible = -puissances.compteur
+                    puissance_disponible = -puissance.compteur
                 case ModeEnergie.SolaireMajoritaire:
-                    puissance_disponible = puissances.onduleur * 2 - puissances.compteur
+                    puissance_disponible = puissance.onduleur - puissance.compteur
                 case ModeEnergie.HeureCreuseEtSolaire:
-                    puissance_disponible = configuration.puissance_abonnement + puissances.onduleur - puissances.compteur
+                    if puissance.compteur > 0.0:
+                        puissance_disponible = configuration.puissance_abonnement - puissance.compteur
+                    else:
+                        puissance_disponible = configuration.puissance_abonnement + puissance.onduleur + puissance.compteur
                 case ModeEnergie.HeureCreuseMajoritaire:
-                    puissance_disponible = configuration.puissance_abonnement - puissances.compteur
+                    puissance_disponible = configuration.puissance_abonnement - puissance.compteur
             if not self.mode_courant == mode_energie:
                 self.mode_courant = mode_energie
-                logger.info(f"Mode énergie : {mode_energie}, puissance : {puissance_disponible}")
+                logger.info(f"Mode énergie : {mode_energie}, puissance compteur : {puissance.compteur}")
         return puissance_disponible
 
-    def repartir(self,puissances:Puissances):
+    def repartir(self, puissance:Puissance):
         # Déterminer la puissance consommée instantannée
         self.puissance_consommee = 0.0
         for equipement in self.equipements:
             self.puissance_consommee += equipement.puissance_consommee
-            equipement.estimer_demande(puissances.datation)
+            equipement.estimer_demande(puissance.datation)
         # Déterminer si la puissance consommée dépasse la puissance planifiée
-        puissance_disponible = self.evaluer_disponibilite(puissances)
+        puissance_disponible = self.evaluer_disponibilite(puissance)
         # Reduire la puissance des équipements les moins prioritaires
         for equipement in sorted(self.equipements, key=attrgetter('priorite'), reverse=True):
             puissance_disponible += equipement.reduire_puissance(puissance_disponible)
@@ -1006,10 +1008,10 @@ class SuiviPuissance(SuiviPeriodique):
                 puissance_generee = self.onduleur.lire_puissance()
                 self.compteur.lire()
                 # Déclencher le stockage de la puissance
-                puissances = Puissances(echeance, puissance_generee, self.compteur.puissance)
+                puissance = Puissance(echeance, puissance_generee, self.compteur.puissance)
                 if puissance_generee and self.stockage:
-                    self.stockage.queue.put(puissances)
-                self.repartiteur.queue.put(puissances)
+                    self.stockage.queue.put(puissance)
+                self.repartiteur.queue.put(puissance)
             except Exception as e:
                 logger.error(f"Tache puissance : {e}")
         logger.info("Tache puissance arrêtée")
