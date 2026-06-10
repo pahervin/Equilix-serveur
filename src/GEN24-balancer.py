@@ -35,7 +35,7 @@ HeuresParJour:int = 24
 SecondesParJour:int = (HeuresParJour * SecondesParHeure)
 GrammeParLitre:int = 1000
 JouleParGrammeKelvin:float = 4.18
-EnergieParDegreLitre:float = JouleParGrammeKelvin * GrammeParLitre // SecondesParHeure
+EnergieParDegreLitre:float = JouleParGrammeKelvin * GrammeParLitre / SecondesParHeure
 
 class ModeEnergie(Enum):
     HeureCreuseMajoritaire = 1
@@ -271,9 +271,10 @@ class PrevisionMeteo:
         self.heure_coucher:int = HeuresParJour
         self.previsions:List[Prevision] = []
 
-    def lire_previsions(self, heure):
+    def lire_previsions(self, heure_prevision):
         duree:int = 0
-        if heure == 0:
+        heure = dt.fromtimestamp(heure_prevision).timetuple().tm_hour
+        if heure == 0 or self.heure_coucher == HeuresParJour:
             # Demander les prévisions de toute la journée
             duree = HeuresParJour * QuartHeureParHeure
         elif self.heure_coucher > heure:
@@ -300,6 +301,7 @@ class PrevisionMeteo:
 
             # Récupérer les données par 1/4h
             horaires = reponses[0].Minutely15()
+            jour_avant:bool = False
             for i,time in enumerate(range(horaires.Time(), horaires.TimeEnd(), horaires.Interval())):
                 datation:int = time
                 temperature:float = horaires.Variables(0).Values(i)
@@ -308,7 +310,8 @@ class PrevisionMeteo:
                 jour:bool = bool(horaires.Variables(3).Values(i))
                 prevision : Prevision = Prevision(datation, temperature, vitesse_vent, irradiance, jour)
                 self.previsions.append(prevision)
-                if heure == 0 and jour:
+                if heure == 0 and jour_avant and not jour:
+                    jour_avant = jour
                     self.heure_coucher = dt.fromtimestamp(datation).timetuple().tm_hour
 
         except Exception as e:
@@ -739,6 +742,7 @@ class EquipementAriston(EquipementToutOuRien):
         self.equipt.update_state()
         self.temperature_eau = copy.deepcopy(self.equipt.water_heater_current_temperature)
         self.en_fonctionnement = copy.deepcopy(self.equipt.is_heating)
+        logger.info(f"{__class__.__name__} : en fonction = {self.en_fonctionnement}, température = {self.temperature_eau}")
         self.estimer_demande(0)
         while not self.arret.is_set():
             try:
@@ -746,7 +750,7 @@ class EquipementAriston(EquipementToutOuRien):
                 self.semaphore.acquire()
                 match action.commande:
                     case 'temperature_max':
-                        logger.info(f"{__class__.__name__} : consigne temperature = {action.valeur}")
+                        logger.info(f"{__class__.__name__} : consigne température = {action.valeur}")
                         self.equipt.api.set_evo_temperature(self.gateway,float(action.valeur))
                     case 'mode':
                         logger.info(f"{__class__.__name__} : mode = {action.valeur}")
@@ -756,9 +760,11 @@ class EquipementAriston(EquipementToutOuRien):
                         pass
                 self.equipt.update_state()
                 self.temperature_eau = copy.deepcopy(self.equipt.water_heater_current_temperature)
-                self.en_fonctionnement = copy.deepcopy(self.equipt.is_heating)
+                en_fonctionnement = copy.deepcopy(self.equipt.is_heating)
                 self.temperature_consigne = copy.deepcopy(self.equipt.water_heater_target_temperature)
-                logger.debug(f"{__class__} : en fonction = {self.en_fonctionnement}")
+                if not en_fonctionnement == self.en_fonctionnement:
+                    self.en_fonctionnement = en_fonctionnement
+                    logger.info(f"{__class__.__name__} : en fonction = {self.en_fonctionnement}, température = {self.temperature_eau}")
                 if self.en_fonctionnement:
                     self.puissance_consommee = self.puissance_max
                 else:
@@ -829,7 +835,7 @@ class Repartiteur(TacheFile):
                     case list.__name__:
                         # Planifier l'utilisation de l'énergie entre le lever et le coucher du soleil
                         previsions:List[PrevisionMeteo] = copy.deepcopy(donnees)
-                        if len(previsions) > DureePrevisionPassee and previsions[DureePrevisionPassee].jour:
+                        if len(previsions) > DureePrevisionPassee:
                             energies = self.estimer_production(previsions)
                             if len(energies) > 0:
                                 self.planifier(energies)
@@ -892,16 +898,20 @@ class Repartiteur(TacheFile):
         """
         energies = {}
         maintenant = dt.now(timezone.utc).timestamp()
-        irradiance_moyenne = sum(prevision.irradiance for prevision in previsions) / len(previsions)
+        irradiance_moyenne = 0.0
+        for index in range(DureePrevisionPassee, len(previsions)-1):
+            irradiance_moyenne += previsions[index].irradiance
+        irradiance_moyenne /= (len(previsions) - DureePrevisionPassee)
         if len(previsions) == HeuresParJour * QuartHeureParHeure + DureePrevisionPassee:
             self.irradiance_moyenne = irradiance_moyenne
+            logger.info(f"Energie estimée sur 24h : {round(self.irradiance_moyenne * self.rendement_surface * HeuresParJour)} Wh")
 
-        if irradiance_moyenne > self.irradiance_moyenne /2:
+        if previsions[DureePrevisionPassee].jour and irradiance_moyenne > self.irradiance_moyenne /2:
             for prevision in previsions:
                 # Ignorer les prévisions passées
                 if prevision.datation >= maintenant - SecondesParQuartHeure:
                     # Tronquer la date des prévisions, convertir l'irradiance en energie par période
-                    energie = Energie(prevision.datation % SecondesParQuartHeure, prevision.irradiance * self.rendement_surface / QuartHeureParHeure, 0.0, 0.0)
+                    energie = Energie(prevision.datation % SecondesParHeure, prevision.irradiance * self.rendement_surface / QuartHeureParHeure, 0.0, 0.0)
                     energies[energie.heure] = energie
 
             tranche_heure_creuse = configuration.puissance_abonnement / QuartHeureParHeure
@@ -912,7 +922,7 @@ class Repartiteur(TacheFile):
                     heure_creuse_locale = minuit + timedelta(seconds=heure_creuse)
                     heure_creuse_utc = heure_creuse_locale.astimezone(tz.tzutc())
                     horaire_utc = heure_creuse_utc.timestamp() % SecondesParJour
-                    # Aligner les periodes heures creuses avec les periodes de prevision
+                    # Aligner les periodes heures creuses avec les périodes de prévision
                     horaire_utc = (horaire_utc // SecondesParQuartHeure) * SecondesParQuartHeure
                     if horaire_utc in energies:
                         # Ajouter l'énergie de l'abonnement à l'énergie solaire en periode solaire
