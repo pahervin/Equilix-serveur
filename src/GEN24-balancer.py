@@ -7,7 +7,7 @@ import sys
 import time
 from abc import abstractmethod
 from configparser import ConfigParser
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
 from datetime import datetime as dt, timezone, timedelta
 from enum import Enum
 from logging.handlers import TimedRotatingFileHandler
@@ -16,9 +16,11 @@ from queue import Queue
 from threading import Thread, Semaphore, Event
 from typing import Any, List, Dict
 
+from fastapi import FastAPI
 import ariston
 import openmeteo_requests
 import requests_cache
+import uvicorn
 from ariston.const import LuxPlantMode
 from dateutil import tz
 from retry_requests import retry
@@ -107,18 +109,21 @@ class TacheArretable(Thread):
         self.clients:List[TacheFile] = []
         self.arret = Event()
 
-    def arreter(self):
+    def arreter(self) -> None:
         self.arret.set()
 
-    def configurer(self, clients:List[TacheFile]):
+    def abonner(self, clients:List[TacheFile]) -> None:
         self.clients = clients
 
 
 class SuiviPeriodique(TacheArretable):
-    def __init__(self, periode):
+    def __init__(self, periode:int=1):
         super().__init__()
-        self.periode = int(periode)
+        self.periode = periode
         self.arret = Event()
+
+    def definir_periode(self, periode:int) -> None:
+        self.periode = periode
 
 
 class TacheFile(TacheArretable):
@@ -126,7 +131,7 @@ class TacheFile(TacheArretable):
         super().__init__()
         self.queue = Queue(taille_file)
 
-    def arreter(self):
+    def arreter(self) -> None:
         super().arreter()
         self.queue.shutdown()
 
@@ -145,7 +150,7 @@ class Configuration(Dict[str,Dict[str,str]]):
         # self.stockage:Dict[str,Any] = {}
         # self.journal:Dict[str,Any] = {}
 
-    def charger(self):
+    def charger(self) -> None:
         self.parser = ConfigParser()
         self.parser.read(Configuration.fichier_config)
         for section in self.parser.sections():
@@ -155,32 +160,33 @@ class Configuration(Dict[str,Dict[str,str]]):
 class SuiviCompteur(SuiviPeriodique):
     """Compteur consultable via ModBus en TCP"""
 
-    def __init__(self, configuration:Dict[str,str]):
-        logger.debug("Creation du compteur")
-        for cle in ["adresse_ip","port_ip","modbus_id","periode_suivi"]:
-            if not cle in configuration:
-                logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        self.adresse_ip:str = configuration["adresse_ip"]
-        self.port:int = int(configuration["port_ip"])
-        self.modbus_id:int = int(configuration["modbus_id"])
-        self.periode:int = int(configuration["periode_suivi"])
-        super().__init__(self.periode)
+    def __init__(self):
+        super().__init__()
+        self.adresse_ip:str = "127.0.0.1"
+        self.port:int = 502
+        self.modbus_id:int = 1
         self.semaphore = Semaphore()
         self.modbus:SunSpecModbusClientDeviceTCP = None
         self.compteur = None
         self.releve:ReleveCompteur = ReleveCompteur()
 
-    def configurer(self, clients:List[TacheFile]):
+    def configurer(self, configuration:Dict[str,str]) -> None:
         logger.debug("Configuration du compteur")
+        for cle in ["adresse_ip","port_ip","modbus_id","periode_suivi"]:
+            if not cle in configuration:
+                logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
+        self.adresse_ip = configuration["adresse_ip"]
+        self.port = int(configuration["port_ip"])
+        self.modbus_id = int(configuration["modbus_id"])
+        self.periode = int(configuration["periode_suivi"])
         self.modbus = SunSpecModbusClientDeviceTCP(self.modbus_id, self.adresse_ip, self.port)
         self.semaphore.acquire()
         self.modbus.scan()
         self.compteur = self.modbus.ac_meter_an_or_ab_float[0]
         self.semaphore.release()
-        super().configurer(clients) #TODO
         logger.info(f"Compteur configuré")
 
-    def run(self):
+    def run(self) -> None:
         logger.info("Lancement de la tache de suivi du compteur")
         maintenant = dt.now(tz=timezone.utc).timestamp()
         echeance = (maintenant // self.periode) * self.periode
@@ -214,22 +220,30 @@ class SuiviCompteur(SuiviPeriodique):
 class SuiviOnduleur(SuiviPeriodique):
     """Onduleur pilotable via ModBus en TCP"""
 
-    def __init__(self, configuration:Dict[str,str]):
-        logger.debug("Creation de l'onduleur")
+    def __init__(self):
+        super().__init__()
+        self.adresse_ip:str = "127.0.0.1"
+        self.port:int = 502
+        self.modbus_id:int = 1
+        self.semaphore = Semaphore()
+        self.modbus:SunSpecModbusClientDeviceTCP = None
+        self.capacite = None
+        self.configuration = None
+        self.etat = None
+        self.controles = None
+        self.onduleur = None
+        self.regulateur = None
+        self.releve:ReleveOnduleur = ReleveOnduleur()
+
+    def configurer(self, configuration:Dict[str,str]) -> None:
+        logger.debug("Configuration de l'onduleur")
         for cle in ["adresse_ip","port_ip","modbus_id","periode_suivi"]:
             if not cle in configuration:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        self.adresse_ip:str = configuration["adresse_ip"]
-        self.port:int = int(configuration["port_ip"])
-        self.modbus_id:int = int(configuration["modbus_id"])
-        self.periode:int = int(configuration["periode_suivi"])
-        super().__init__(self.periode)
-        self.semaphore = Semaphore()
-        self.modbus:SunSpecModbusClientDeviceTCP = None
-        self.releve:ReleveOnduleur = ReleveOnduleur()
-
-    def configurer(self, clients:List[TacheFile]):
-        logger.debug("Configuration de l'onduleur")
+        self.adresse_ip = configuration["adresse_ip"]
+        self.port = int(configuration["port_ip"])
+        self.modbus_id = int(configuration["modbus_id"])
+        self.periode = int(configuration["periode_suivi"])
         self.modbus = SunSpecModbusClientDeviceTCP(self.modbus_id, self.adresse_ip, self.port)
         self.semaphore.acquire()
         self.modbus.scan()
@@ -244,10 +258,9 @@ class SuiviOnduleur(SuiviPeriodique):
         self.etat.read()
         self.controles.read()
         self.semaphore.release()
-        super().configurer(clients)
         logger.info(f"Onduleur configuré")
 
-    def run(self):
+    def run(self) -> None:
         logger.info("Lancement de la tache de suivi de l'onduleur")
         maintenant = dt.now(tz=timezone.utc).timestamp()
         echeance = (maintenant // self.periode) * self.periode
@@ -290,8 +303,17 @@ class SuiviMeteo(SuiviPeriodique):
      Prends en compte le temps de calcul des prévisions pour accéder aux données les plus récentes.
      Récupère les prévisions par quart d'heure (rafraichies une fois par heure)
      """
-    def __init__(self, configuration:Dict[str,str]):
+    def __init__(self):
         super().__init__(SecondesParHeure)
+        self.url = ""
+        self.duree_calcul = 0
+        self.latitude = 0.0
+        self.longitude = 0.0
+        self.inclinaison = 0
+        self.azimuth = 0
+
+    def configurer(self, configuration:Dict[str,str]) -> None:
+        logger.info("Configuration du suivi météo")
         for cle in ["url","duree_calcul"]:
             if not cle in configuration:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
@@ -302,10 +324,6 @@ class SuiviMeteo(SuiviPeriodique):
                 case "duree_calcul":
                     # Temps de calcul de prévisions météo sur OpenMeteo
                     self.duree_calcul = int(valeur)
-        self.latitude = 0.0
-        self.longitude = 0.0
-        self.inclinaison = 0
-        self.azimuth = 0
 
         cache_session = requests_cache.CachedSession('.cache', expire_after=3600)
         retry_session = retry(cache_session, retries=5, backoff_factor=0.2)
@@ -313,7 +331,7 @@ class SuiviMeteo(SuiviPeriodique):
         self.heure_coucher:int = HeuresParJour
         self.previsions:List[Prevision] = []
 
-    def definir_installation(self, configuration:Dict[str,str]):
+    def definir_installation(self, configuration:Dict[str,str]) -> None:
         """
         Applique les paramètres
 
@@ -333,7 +351,7 @@ class SuiviMeteo(SuiviPeriodique):
                 case "azimuth":
                     self.azimuth = int(valeur)
 
-    def lire_previsions(self, heure_prevision):
+    def lire_previsions(self, heure_prevision) -> None:
         """
         Récupère les dernières prévisions météo calculées avec une précision d'un quart d'heure
 
@@ -384,7 +402,7 @@ class SuiviMeteo(SuiviPeriodique):
         except Exception as e:
             logger.error(f"Erreur Open-Meteo : {e}")
 
-    def run(self):
+    def run(self) -> None:
         """
         Tache de suivi des prévisions via l'API open-meteo
 
@@ -401,8 +419,9 @@ class SuiviMeteo(SuiviPeriodique):
             # Recupérer les prévisions au lancement
             try:
                 self.lire_previsions(maintenant)
-                for client in self.clients:
-                    client.queue.put(self.previsions)
+                if len(self.previsions):
+                    for client in self.clients:
+                        client.queue.put(self.previsions)
                 echeance += self.periode
                 logger.debug(
                     f"Previsions - prochaine échéance: {dt.fromtimestamp(echeance).strftime('%Y-%m-%d %H:%M:%S')}")
@@ -414,17 +433,21 @@ class SuiviMeteo(SuiviPeriodique):
 
 
 class Stockage(TacheFile):
-    def __init__(self, configuration:Dict[str,str]):
+    def __init__(self):
         super().__init__(0)
-        logger.debug("Creation du stockage en BdD")
+        self.db_file_path:str = ""
+        self.connexion:sqlite3.Connection = None
+        self.semaphore = Semaphore()
+
+    def configurer(self, configuration:Dict[str,str]):
+        logger.debug("Configuration du stockage en BdD")
         if "fichier_bdd" in configuration:
             self.db_file_path = configuration["fichier_bdd"]
         else:
             logger.fatal(f"{__class__.__name__} : propriété 'fichier_bdd' absente de la configuration")
         self.connexion = sqlite3.connect(':memory:', check_same_thread=False)
-        self.semaphore = Semaphore()
 
-    def charger_sauvegarde(self):
+    def charger_sauvegarde(self) -> None:
         try:
             self.semaphore.acquire()
             connexion_fichier = sqlite3.connect(self.db_file_path, check_same_thread=True)
@@ -436,7 +459,7 @@ class Stockage(TacheFile):
         finally:
             self.semaphore.release()
 
-    def sauvegarder(self):
+    def sauvegarder(self) -> None:
         try:
             self.semaphore.acquire()
             logger.debug(f"Lancemement de la sauvegarde dans {self.db_file_path}")
@@ -449,7 +472,7 @@ class Stockage(TacheFile):
         finally:
             self.semaphore.release()
 
-    def fermer(self):
+    def fermer(self) -> None:
         try:
             self.semaphore.acquire()
             self.connexion.close()
@@ -459,7 +482,7 @@ class Stockage(TacheFile):
         finally:
             self.semaphore.release()
 
-    def creer_table_puissance(self):
+    def creer_table_puissance(self) -> None:
         self.semaphore.acquire()
         curseur = self.connexion.cursor()
         curseur.execute('''
@@ -473,7 +496,7 @@ class Stockage(TacheFile):
         self.connexion.commit()
         self.semaphore.release()
 
-    def creer_table_onduleur(self):
+    def creer_table_onduleur(self) -> None:
         self.semaphore.acquire()
         curseur = self.connexion.cursor()
         curseur.execute('''
@@ -490,7 +513,7 @@ class Stockage(TacheFile):
         self.connexion.commit()
         self.semaphore.release()
 
-    def creer_table_meteo(self):
+    def creer_table_meteo(self) -> None:
         self.semaphore.acquire()
         curseur = self.connexion.cursor()
         curseur.execute('''
@@ -508,7 +531,7 @@ class Stockage(TacheFile):
         self.connexion.commit()
         self.semaphore.release()
 
-    def creer_table_ecart(self):
+    def creer_table_ecart(self) -> None:
         self.semaphore.acquire()
         curseur = self.connexion.cursor()
         curseur.execute('''
@@ -526,7 +549,8 @@ class Stockage(TacheFile):
         self.connexion.commit()
         self.semaphore.release()
 
-    def run(self):
+    def run(self) -> None:
+        logger.info("Lancement de la tache de stockage en BdD")
         while not self.arret.is_set():
             try:
                 donnees = self.queue.get()
@@ -546,7 +570,7 @@ class Stockage(TacheFile):
                 self.semaphore.release()
         logger.info("Tache Stockage arrêtée")
 
-    def stocker_puissances(self, puissance:Puissances):
+    def stocker_puissances(self, puissance:Puissances) -> None:
         try:
             curseur = self.connexion.cursor()
 
@@ -566,7 +590,7 @@ class Stockage(TacheFile):
         except Exception as e:
             logger.error(f"Erreur stockage puissance : {e}")
 
-    def stocker_cumuls(self, cumuls:Cumuls):
+    def stocker_cumuls(self, cumuls:Cumuls) -> None:
         try:
             curseur = self.connexion.cursor()
             # Stockage des données solaires
@@ -587,7 +611,7 @@ class Stockage(TacheFile):
         except Exception as e:
             logger.error(f"Erreur stockage onduleur : {e}")
 
-    def definir_energies(self, datation:int, periode:int):
+    def definir_energies(self, datation:int, periode:int) -> None:
         try:
             jour = dt.fromtimestamp(datation, timezone.utc).timetuple().tm_yday
             heure = datation % SecondesParJour
@@ -618,7 +642,7 @@ class Stockage(TacheFile):
         except Exception as e:
             logger.error(f"Erreur stockage ecarts : {e}")
 
-    def definir_ratio(self, coefficient: float):
+    def definir_ratio(self, coefficient: float) -> None:
         try:
             curseur = self.connexion.cursor()
             curseur.execute(
@@ -642,7 +666,7 @@ class Stockage(TacheFile):
         except Exception as e:
             logger.error(f"Erreur stockage ecarts : {e}")
 
-    def stocker_meteo(self, previsions):
+    def stocker_meteo(self, previsions) -> None:
         try:
             curseur = self.connexion.cursor()
             # Stockage des données météo horaires (GMT+0)
@@ -675,7 +699,7 @@ class Stockage(TacheFile):
         except Exception as e:
             logger.error(f"Erreur stockage meteo : {e}")
 
-    def initier_journee(self):
+    def initier_journee(self) -> None:
         self.semaphore.acquire()
         cursor = self.connexion.cursor()
         # Vider la table des puissances
@@ -693,8 +717,9 @@ class Equipement(TacheFile):
         commande:str = 'vide'
         valeur:Any = 0.0
 
-    def __init__(self):
+    def __init__(self, nom:str):
         super().__init__()
+        self.nom:str = nom
         self.puissance_max:float = 0.0
         self.heure_modif:int = int(dt.now(tz=timezone.utc).timestamp())
         self.priorite:int = 1
@@ -704,32 +729,28 @@ class Equipement(TacheFile):
         self.en_fonctionnement:bool = False
 
     @abstractmethod
-    def configurer(self, parser:ConfigParser):
+    def estimer_demande(self, datation:int) -> None:
         pass
 
     @abstractmethod
-    def estimer_demande(self, datation:int):
+    def reserver_energie(self, energies: List[Energie], solaire_pur:bool) -> None:
         pass
 
     @abstractmethod
-    def reserver_energie(self, energies: List[Energie], solaire_pur:bool):
+    def reduire_puissance(self, puissance_disponible:float) -> float:
         pass
 
     @abstractmethod
-    def reduire_puissance(self, puissance_disponible:float):
-        pass
-
-    @abstractmethod
-    def augmenter_puissance(self, puissance_disponible:float, mode_energie:ModeEnergie):
+    def augmenter_puissance(self, puissance_disponible:float, mode_energie:ModeEnergie) -> float:
         pass
 
 
 class ConsommationDeFond(Equipement):
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self,nom:str):
+        super().__init__(nom)
 
-    def configurer(self, configuration:Dict[str,str]):
+    def configurer(self, configuration:Dict[str,str]) -> None:
         logger.info("Configuration de la consommation de fond")
         for cle in ["puissance","priorite"]:
             if not cle in configuration:
@@ -738,11 +759,10 @@ class ConsommationDeFond(Equipement):
         self.priorite = int(configuration["priorite"])
         self.puissance_consommee = float(self.puissance_max)
 
-
-    def estimer_demande(self, datation:int):
+    def estimer_demande(self, datation:int) -> None:
         self.demande_energie = self.puissance_max
 
-    def reserver_energie(self, energies: List[Energie], solaire_pur:bool):
+    def reserver_energie(self, energies: List[Energie], solaire_pur:bool) -> None:
         tranche_energie = self.puissance_max / QuartHeureParHeure
         for energie in energies:
             energie_estimee:float = energie.solaire
@@ -751,30 +771,30 @@ class ConsommationDeFond(Equipement):
             if energie_estimee-energie.planifiee > tranche_energie:
                 energie.planifiee += tranche_energie
 
-    def reduire_puissance(self, puissance_disponible:float):
+    def reduire_puissance(self, puissance_disponible:float) -> float:
         return 0.0
 
-    def augmenter_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie):
+    def augmenter_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
         return self.puissance_max
 
-    def run(self):
+    def run(self) -> None:
         logger.info("Consommation de fond - Tache éphémère")
         self.estimer_demande(None)
 
 
 class EquipementToutOuRien(Equipement):
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self,nom:str):
+        super().__init__(nom)
 
-    def reduire_puissance(self, puissance_disponible:float):
+    def reduire_puissance(self, puissance_disponible:float) -> float:
         puissance_liberee:float = 0.0
         if puissance_disponible < 0.0 and self.en_fonctionnement:
             puissance_liberee = self.puissance_consommee
             self.puissance_consommee = 0.0
         return puissance_liberee
 
-    def augmenter_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie):
+    def augmenter_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
         puissance_reservable = self.puissance_max-self.puissance_consommee
         if puissance_disponible > puissance_reservable * (1.0 + self.marge_activation/100.0) and not self.en_fonctionnement :
             # Affecter la puissance necessaire à l'équipement
@@ -786,14 +806,14 @@ class EquipementToutOuRien(Equipement):
 
 
 class EquipementAriston(EquipementToutOuRien):
-    def __init__(self):
-        super().__init__()
+    def __init__(self,nom:str):
+        super().__init__(nom)
         self.semaphore = Semaphore()
         self.temperature_eau:float = 0.0
         self.temperature_consigne : float = 0.0
 
-    def configurer(self, configuration:Dict[str,str]):
-        logger.info(f"Configuration équipement Ariston")
+    def configurer(self, configuration:Dict[str,str]) -> None:
+        logger.info(f"Configuration de l'équipement Ariston")
         for cle in ["username","password","gateway","capacite","puissance","temperature_max","temperature_jour","temperature_min","periode_suivi","marge_activation","priorite"]:
             if not cle in configuration:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
@@ -809,14 +829,15 @@ class EquipementAriston(EquipementToutOuRien):
         self.marge_activation:float = float(configuration["marge_activation"])
         self.priorite = int(configuration["priorite"])
 
-    def estimer_demande(self, datation:int):
-        self.demande_energie = (self.temperature_max-self.temperature_eau) * self.capacite * EnergieParDegreLitre
+    def estimer_demande(self, datation:int) -> None:
+        self.demande_energie = (self.temperature_jour-self.temperature_eau) * self.capacite * EnergieParDegreLitre
+        # Demander le rafraichissement de l'état
         if datation % self.periode_suivi == 0:
             action = Equipement.Action('suivi',0)
             self.queue.put(action)
 
-    def reserver_energie(self, energies:List[Energie], solaire_pur:bool):
-        demande = (self.temperature_max-self.temperature_eau) * self.capacite * EnergieParDegreLitre
+    def reserver_energie(self, energies:List[Energie], solaire_pur:bool) -> None:
+        demande = (self.temperature_jour-self.temperature_eau) * self.capacite * EnergieParDegreLitre
         tranche_energie = self.puissance_max / QuartHeureParHeure
         for energie in energies:
             energie_estimee:float = energie.solaire
@@ -826,32 +847,28 @@ class EquipementAriston(EquipementToutOuRien):
                 energie.planifiee += tranche_energie
                 demande -= tranche_energie
 
-    def reduire_puissance(self, puissance_disponible:float):
+    def reduire_puissance(self, puissance_disponible:float) -> float:
         puissance_liberee = super().reduire_puissance(puissance_disponible)
         try:
-            if puissance_liberee > 0.0 and self.temperature_consigne >= self.temperature_max:
-                action = Equipement.Action('temperature_max',self.temperature_min)
+            if puissance_liberee > 0.0 and self.temperature_consigne >= self.temperature_jour:
+                action = Equipement.Action('temperature_consigne',self.temperature_min)
                 self.queue.put(action)
         except Exception as e:
             logger.error(f"{__class__}.{__name__} : {e}")
         return puissance_liberee
 
-    def augmenter_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie):
+    def augmenter_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
         puissance_reservable = super().augmenter_puissance(puissance_disponible, mode_energie)
         try:
-            if puissance_reservable > 0.0 and self.temperature_consigne < self.temperature_max:
-                action = Equipement.Action()
-                if mode_energie == ModeEnergie.SolairePur:
-                    action = Equipement.Action('temperature_max',self.temperature_jour)
-                else:
-                    action = Equipement.Action('temperature_max',self.temperature_max)
+            if puissance_reservable > 0.0 and self.temperature_consigne < self.temperature_jour:
+                action = Equipement.Action('temperature_consigne',self.temperature_jour)
                 self.queue.put(action)
         except Exception as e:
             logger.error(f"{__class__}.{__name__} : {e}")
         return puissance_reservable
 
-    def run(self):
-        logger.info("Lancement equipement Ariston")
+    def run(self) -> None:
+        logger.info("Lancement de la tache de l'equipement Ariston")
         self.equipt = ariston.hello(self.username,self.password,self.gateway,language_tag='fr-FR')
         self.estimer_demande(0)
         while not self.arret.is_set():
@@ -859,9 +876,9 @@ class EquipementAriston(EquipementToutOuRien):
                 action:Equipement.Action = self.queue.get()
                 self.semaphore.acquire()
                 match action.commande:
-                    case 'temperature_max':
+                    case 'temperature_consigne':
                         logger.info(f"{__class__.__name__} : consigne température = {action.valeur}")
-                        self.equipt.api.set_evo_temperature(self.gateway,float(action.valeur))
+                        self.equipt.api.set_evo_temperature(self.gateway,round(float(action.valeur), 0))
                     case 'mode':
                         logger.info(f"{__class__.__name__} : mode = {action.valeur}")
                         if not self.equipt.water_heater_mode_value == LuxPlantMode.BOOST:
@@ -887,8 +904,27 @@ class EquipementAriston(EquipementToutOuRien):
 
 
 class Repartiteur(TacheFile):
-    def __init__(self, configuration:Dict[str,str]):
+    def __init__(self):
         super().__init__(0)
+        self.nb_panneaux = 0.0
+        self.surface_panneau = 0.0
+        self.rendement_panneau = 0.0
+        self.puissance_crete = 0.0
+        self.rendement_surface = 0.0
+        self.puissance_onduleur = 0.0
+        self.puissance_abonnement = 0.0
+        self.heures_creuses = []
+        self.liste_equipements = ""
+        self.equipements = []
+        self.puissance_installee:float = 0.0
+        self.irradiance_moyenne :float = 0.0
+        self.periodes_energie:List[PeriodeEnergie] = [PeriodeEnergie(0,SecondesParJour, ModeEnergie.HeureCreuseEtSolaire)]
+        self.mode_courant:ModeEnergie = ModeEnergie.Indefini
+        self.semaphore = Semaphore()
+        self.puissance_instantanees:Dict[str,float] = {}
+
+    def configurer(self, configuration:Dict[str,str]) -> None:
+        logger.info("Configuration du répartiteur")
         for cle in ["nb_panneaux","surface_panneau","rendement_panneau","puissance_crete","abonnement","heures_creuses","equipements"]:
             if not cle in configuration:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
@@ -916,15 +952,8 @@ class Repartiteur(TacheFile):
                 case "equipements":
                     self.liste_equipements = valeur
         self.rendement_surface = self.nb_panneaux * self.surface_panneau * self.rendement_panneau
-        self.puissance_onduleur = 0.0
-        self.equipements = []
-        self.puissance_installee:float = 0.0
-        self.irradiance_moyenne :float = 0.0
-        self.periodes_energie:List[PeriodeEnergie] = [PeriodeEnergie(0,SecondesParJour, ModeEnergie.HeureCreuseEtSolaire)]
-        self.mode_courant:ModeEnergie = ModeEnergie.Indefini
-        self.semaphore = Semaphore()
 
-    def ajouter_onduleur(self, configuration:Dict[str,str]):
+    def ajouter_onduleur(self, configuration:Dict[str,str]) -> None:
         for cle in ["puissance"]:
             if not cle in configuration:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
@@ -933,38 +962,48 @@ class Repartiteur(TacheFile):
                 case "puissance":
                     self.puissance_onduleur = float(valeur)
 
-    def ajouter_equipements(self,configuration:Dict[str,Dict[str,str]]):
+    def ajouter_equipements(self,configuration:Dict[str,Dict[str,str]],clients:List[TacheFile]) -> None:
         # Liste des équipements pilotés
         equipements = []
         for nom_equipement in ast.literal_eval(self.liste_equipements):
             equipement = None
             match nom_equipement:
                 case 'consommation de fond':
-                    equipement = ConsommationDeFond()
+                    equipement = ConsommationDeFond(nom_equipement)
                 case 'ariston':
-                    equipement = EquipementAriston()
+                    equipement = EquipementAriston(nom_equipement)
                 case _:
                     logger.fatal(f"{__class__.__name__} - équipement non implémenté : {nom_equipement}")
                     break
             equipement.configurer(configuration[nom_equipement])
+            equipement.abonner(clients)
             equipements.append(equipement)
         self.equipements = sorted(equipements, key=attrgetter('priorite'))
 
-    def lancer(self):
+    def lire_puissances_installees(self) -> Dict[str, float]:
+        puissances = {}
+        puissances['abonnement'] = self.puissance_abonnement
+        puissances['onduleur'] = self.puissance_onduleur
+        for equipement in self.equipements:
+            puissances[equipement.nom] = equipement.puissance_max
+        return puissances
+
+    def lancer(self) -> None:
         logger.info("Lancement du répartiteur")
         for equipement in self.equipements:
             self.puissance_installee += equipement.puissance_max
             equipement.start()
         self.start()
 
-    def arreter(self):
+    def arreter(self) -> None:
         super().arreter()
         for equipement in self.equipements:
             equipement.arreter()
             equipement.join(1)
 
-    def run(self):
+    def run(self) -> None:
         while not self.arret.is_set():
+            logger.info("Lancement de la tache du répartiteur")
             try:
                 donnees = self.queue.get()
                 self.semaphore.acquire()
@@ -984,7 +1023,7 @@ class Repartiteur(TacheFile):
                 self.semaphore.release()
         logger.info("Tache répartiteur arrêtée")
 
-    def evaluer_disponibilite(self, puissance:Puissances):
+    def evaluer_disponibilite(self, puissance:Puissances) -> float:
         # La puissance disponible est négative en cas de surconsommation par rapport à la planification
         puissance_disponible:float = 0.0
         if puissance.compteur > self.puissance_abonnement:
@@ -1015,9 +1054,10 @@ class Repartiteur(TacheFile):
                 logger.info(f"Mode énergie : {mode_energie}, puissance compteur : {puissance.compteur}")
         return puissance_disponible
 
-    def repartir(self, puissance:Puissances):
+    def repartir(self, puissance:Puissances) -> None:
         # Déterminer la puissance consommée instantannée
         logger.debug(f"Repartir : {puissance}")
+        self.puissances_instantanees = asdict(puissance)
         self.puissance_consommee = 0.0
         for equipement in self.equipements:
             self.puissance_consommee += equipement.puissance_consommee
@@ -1030,8 +1070,9 @@ class Repartiteur(TacheFile):
         # Augmenter la puissance des équipements les plus prioritaires
         for equipement in self.equipements:
             puissance_disponible -= equipement.augmenter_puissance(puissance_disponible, self.mode_courant)
+            self.puissances_instantanees[equipement.nom] = equipement.puissance_consommee
 
-    def estimer_production(self, previsions:List[Prevision]):
+    def estimer_production(self, previsions:List[Prevision]) -> List[Energie]:
         """
         Estime la production d'énergie à partir des prévisions météo et de la configuration de l'installation
 
@@ -1082,7 +1123,7 @@ class Repartiteur(TacheFile):
                         energies[horaire_utc] = Energie(horaire_utc, 0.0, tranche_heure_creuse, 0.0)
         return sorted(list(energies.values()), key=attrgetter('heure'))
 
-    def planifier(self, energies:List[Energie]):
+    def planifier(self, energies:List[Energie]) -> None:
         """
         Planifie l'alimentation des équipements pilotés en fonction de la demande des équipements, de la prévision de production et des heures creuses
 
@@ -1126,7 +1167,7 @@ class Repartiteur(TacheFile):
                 self.planifier_periodes(energies, ModeEnergie.HeureCreuseEtSolaire, ModeEnergie.HeureCreuseMajoritaire)
         logger.debug(f"Periodes energie : {self.periodes_energie}")
 
-    def planifier_periodes(self, energies:List[Energie], mode_normal:ModeEnergie, mode_reduit:ModeEnergie):
+    def planifier_periodes(self, energies:List[Energie], mode_normal:ModeEnergie, mode_reduit:ModeEnergie) -> None:
         """
         Définit les périodes de la planification en fonction des modes définis par l'évaluation de la demande
         :param energies: Liste des énergies évaluées d'après les prévisions d'irradiance et de l'évaluation de la demande
@@ -1146,7 +1187,7 @@ class Repartiteur(TacheFile):
                 debut_periode = energie.heure
                 production_solaire = (energie.solaire > 0.0)
                 heure_creuse = (energie.heures_creuses > 0.0)
-        mode_periode:bool = self.definir_mode_periode(heure_creuse, production_solaire, mode_normal, mode_reduit)
+        mode_periode:ModeEnergie = self.definir_mode_periode(heure_creuse, production_solaire, mode_normal, mode_reduit)
         self.periodes_energie.append(PeriodeEnergie(debut_periode, energie.heure, mode_periode))
         minuit = dt.now().replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=tz.tzlocal())
         bornes_utc:List[int] = []
@@ -1161,18 +1202,22 @@ class Repartiteur(TacheFile):
         # Caler les periodes sur les plages d'heures creuses
         i = 0
         for borne_utc in bornes_utc:
+            # Rechercher les bornes proches entre les périodes d'heures creuses et les périodes d'énergie
             while (i < len(self.periodes_energie)
                    and borne_utc // SecondesParQuartHeure != self.periodes_energie[i].debut // SecondesParQuartHeure):
                 i += 1
+            # Recaler la fin de la période adjacente précédente
             if i > 0 and borne_utc // SecondesParQuartHeure == self.periodes_energie[i-1].fin // SecondesParQuartHeure:
                 self.periodes_energie[i-1].fin = borne_utc
+            # Recaler le début de la période
             if (i < len(self.periodes_energie)
                     and borne_utc // SecondesParQuartHeure == self.periodes_energie[i].debut // SecondesParQuartHeure):
                 self.periodes_energie[i].debut = borne_utc
+        # Recaler la fin de la dernière période
         if borne_utc // SecondesParQuartHeure == self.periodes_energie[i].fin // SecondesParQuartHeure:
             self.periodes_energie[i].fin = borne_utc
 
-    def definir_mode_periode(self, heure_creuse:bool, production_solaire:bool, mode_normal:ModeEnergie, mode_reduit:ModeEnergie):
+    def definir_mode_periode(self, heure_creuse:bool, production_solaire:bool, mode_normal:ModeEnergie, mode_reduit:ModeEnergie) -> ModeEnergie:
         """
         Factorise la définition du mode d'énergie en fonction du contexte de la période
 
@@ -1206,14 +1251,14 @@ class SuiviPuissance(TacheFile):
     """
     Regroupe les relevés de puissnce du compteur et de l'onduleur par période, puis les diffuse
     """
-    def __init__(self, periode_suivi:int):
+    def __init__(self):
         super().__init__(2)
-        self.periode_suivi = periode_suivi
+        self.periode_suivi = 0
         self.semaphore = Semaphore()
         self.puissance = Puissances()
         self.complet:bool = False
 
-    def run(self):
+    def run(self) -> None:
         """
         Regroupe les relevés de puissance indépendamment de leur ordre de réception
         """
@@ -1261,15 +1306,15 @@ class SuiviEnergie(TacheFile):
     """
     Regroupe les relevés d'énergie du compteur et de l'onduleur par période, puis les diffuse
     """
-    def __init__(self, periode_suivi:int):
+    def __init__(self):
         super().__init__(2)
-        self.periode_suivi = periode_suivi
+        self.periode_suivi = 0
         self.semaphore = Semaphore()
         self.cumul = Cumuls()
         self.complet:bool = False
         self.stockage:Stockage
 
-    def run(self):
+    def run(self) -> None:
         """
         Regroupe les relevés d'énergie indépendamment de leur ordre de réception
         """
@@ -1321,93 +1366,111 @@ class SuiviEnergie(TacheFile):
                 logger.error(f"Tache de suivi de l'énergie : {e}")
         logger.info("Tache énergie arrêtée")
 
+"""
+Construit, configure, lance et arrête l'application de supervision de l'installation photovoltaïque.
 
-class Ordonnanceur:
+Etablit les relations entre les tâches de l'application.
+Lance les tâches dans l'ordre de leurs dépendances.
+Arrête les tâches progressivement, puis sauvegarde de la base
+"""
+
+configuration = Configuration()
+onduleur = SuiviOnduleur()
+compteur = SuiviCompteur()
+suivi_meteo = SuiviMeteo()
+stockage = Stockage()
+suivi_puissance = SuiviPuissance()
+suivi_energie = SuiviEnergie()
+repartiteur = Repartiteur()
+
+rest = FastAPI(root_path='/suivi_solaire')
+
+def lancer() -> None:
     """
-    Construit, configure, lance et arrête l'application de supervision de l'installation photovoltaïque.
-
-    Etablit les relations entre les tâches de l'application.
-    Lance les tâches dans l'ordre de leurs dépendances.
-    Arrête les tâches progressivement, puis sauvegarde de la base
+    Configure puis lance les tâches dans l'ordre de leurs dépendances.
     """
-    def __init__(self, configuration:Configuration):
-        logger.info("Creation de l'ordonnanceur")
-        self.configuration:Configuration = configuration
-        self.onduleur = SuiviOnduleur(configuration["onduleur"])
-        self.compteur = SuiviCompteur(configuration["compteur"])
-        self.suivi_meteo = SuiviMeteo(configuration["meteo"])
-        self.stockage = Stockage(configuration["stockage"])
-        self.suivi_puissance = SuiviPuissance(self.onduleur.periode)
-        self.suivi_energie = SuiviEnergie(self.suivi_meteo.periode)
-        self.repartiteur = Repartiteur(configuration["installation"])
+    logger.info("Démarrage de l'application solaire avec TCP/SunSpec...")
+    onduleur.configurer(configuration["onduleur"])
+    compteur.configurer(configuration["compteur"])
+    suivi_meteo.configurer(configuration["meteo"])
+    stockage.configurer(configuration["stockage"])
+    suivi_puissance.periode_suivi = onduleur.periode
+    suivi_energie.periode_suivi = suivi_meteo.periode
+    repartiteur.configurer(configuration["installation"])
+    onduleur.abonner([suivi_puissance, suivi_energie])
+    compteur.abonner([suivi_puissance, suivi_energie])
+    suivi_meteo.abonner([repartiteur, stockage])
+    suivi_meteo.definir_installation(configuration["installation"])
+    suivi_puissance.abonner([repartiteur, stockage])
+    suivi_energie.abonner([stockage])
+    repartiteur.abonner([stockage])
+    repartiteur.ajouter_onduleur(configuration["onduleur"])
+    repartiteur.ajouter_equipements(configuration,[stockage])
+    stockage.charger_sauvegarde()
+    stockage.creer_table_meteo()
+    stockage.creer_table_onduleur()
+    stockage.creer_table_puissance()
+    stockage.creer_table_ecart()
+    stockage.start()
+    repartiteur.lancer()
+    suivi_puissance.start()
+    suivi_energie.start()
+    suivi_meteo.start()
+    compteur.start()
+    onduleur.start()
 
-    def lancer(self):
-        """
-        Configure puis lance les tâches dans l'ordre de leurs dépendances.
-        """
-        logger.info("Démarrage de l'application solaire avec TCP/SunSpec...")
-        self.onduleur.configurer([self.suivi_puissance,self.suivi_energie])
-        self.compteur.configurer([self.suivi_puissance,self.suivi_energie])
-        self.suivi_meteo.configurer([self.repartiteur,self.stockage])
-        self.suivi_meteo.definir_installation(self.configuration["installation"])
-        self.suivi_puissance.configurer([self.repartiteur,self.stockage])
-        self.suivi_energie.configurer([self.stockage])
-        self.repartiteur.configurer([self.stockage])
-        self.repartiteur.ajouter_onduleur(configuration["onduleur"])
-        self.repartiteur.ajouter_equipements(configuration)
-        self.stockage.charger_sauvegarde()
-        self.stockage.creer_table_meteo()
-        self.stockage.creer_table_onduleur()
-        self.stockage.creer_table_puissance()
-        self.stockage.creer_table_ecart()
-        self.stockage.start()
-        self.repartiteur.lancer()
-        self.suivi_puissance.start()
-        self.suivi_energie.start()
-        self.suivi_meteo.start()
-        self.compteur.start()
-        self.onduleur.start()
+def surveiller() -> None:
+    """
+    Boucle en attendant une action CTRL-C
+    """
+    logger.info("Surveillance de l'application solaire")
+    try:
+        while True:
+            suivi_meteo.join(compteur.periode)
+    except :
+        logger.info("Arrêt par l'utilisateur")
 
-    def surveiller(self):
-        """
-        Boucle en attendant une action CTRL-C
-        """
-        logger.info("Surveillance de l'application solaire")
-        try:
-            while True:
-                self.suivi_meteo.join(self.compteur.periode)
-        except :
-            logger.info("Arrêt par l'utilisateur")
+def arreter():
+    """
+    Arrête successivement les taches de l'application dans le respect de leurs dépendances.
+    Gère la sauvegarde avant l'arrêt complet
+    """
+    logger.info("Arrêt du compteur")
+    compteur.arreter()
+    compteur.join(1)
+    logger.info("Arrêt de l'onduleur")
+    onduleur.arreter()
+    onduleur.join(1)
+    logger.info("Arrêt du suivi de la meteo")
+    suivi_meteo.arreter()
+    suivi_meteo.join(1)
+    logger.info("Arrêt du suivi de l'énergie")
+    suivi_energie.arreter()
+    suivi_energie.join(1)
+    logger.info("Arrêt du suivi de la puissance")
+    suivi_puissance.arreter()
+    suivi_puissance.join(1)
+    logger.info("Arrêt du répartiteur")
+    repartiteur.arreter()
+    repartiteur.join(1)
+    logger.info("Arrêt du stockage")
+    stockage.arreter()
+    stockage.join(1)
+    logger.info("Sauvegarde de la BdD")
+    stockage.sauvegarder()
+    logger.info("Ordonnanceur arrêtée")
 
-    def arreter(self):
-        """
-        Arrête successivement les taches de l'application dans le respect de leurs dépendances.
-        Gère la sauvegarde avant l'arrêt complet
-        """
-        logger.info("Arrêt du compteur")
-        self.compteur.arreter()
-        self.compteur.join(1)
-        logger.info("Arrêt de l'onduleur")
-        self.onduleur.arreter()
-        self.onduleur.join(1)
-        logger.info("Arrêt du suivi de la meteo")
-        self.suivi_meteo.arreter()
-        self.suivi_meteo.join(1)
-        logger.info("Arrêt du suivi de l'énergie")
-        self.suivi_energie.arreter()
-        self.suivi_energie.join(1)
-        logger.info("Arrêt du suivi de la puissance")
-        self.suivi_puissance.arreter()
-        self.suivi_puissance.join(1)
-        logger.info("Arrêt du répartiteur")
-        self.repartiteur.arreter()
-        self.repartiteur.join(1)
-        logger.info("Arrêt du stockage")
-        self.stockage.arreter()
-        self.stockage.join(1)
-        logger.info("Sauvegarde de la BdD")
-        self.stockage.sauvegarder()
-        logger.info("Ordonnanceur arrêtée")
+@rest.get("/")
+def accueillir() -> str:
+    return "Suivi solaire"
+
+@rest.get("/puissance/installee/toutes")
+def lire_puissances_installees() -> Dict[str, float]:
+    return repartiteur.lire_puissances_installees()
+
+@rest.get("/puissance/instantanee/toutes")
+def lire_puissances_instantanees() -> Dict[str, float]:
+    return repartiteur.puissances_instantanees
 
 if __name__ == "__main__":
     # Définir le répertoire de travail
@@ -1416,7 +1479,6 @@ if __name__ == "__main__":
     os.chdir(dname)
 
     # Charger la configuration
-    configuration = Configuration()
     configuration.charger()
     logging.basicConfig(
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
@@ -1431,11 +1493,11 @@ if __name__ == "__main__":
     )
     logger = logging.getLogger(__name__)
     # Lancer l'application
-    ordonnanceur = Ordonnanceur(configuration)
-    ordonnanceur.lancer()
+    lancer()
     # Attendre une demande d'arrêt
-    ordonnanceur.surveiller()
+    # surveiller()
+    uvicorn.run(rest, host='127.0.0.1', port=7890)
     # Arrêter en fermant les ressources
-    ordonnanceur.arreter()
+    arreter()
     logger.info("Application solaire arrêtée")
     sys.exit(0)
