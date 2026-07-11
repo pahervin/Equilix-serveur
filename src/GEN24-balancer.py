@@ -853,6 +853,8 @@ class EquipementAriston(EquipementToutOuRien):
             if puissance_liberee > 0.0 and self.temperature_consigne >= self.temperature_jour:
                 action = Equipement.Action('temperature_consigne',self.temperature_min)
                 self.queue.put(action)
+            else:
+                puissance_liberee = 0.0
         except Exception as e:
             logger.error(f"{__class__}.{__name__} : {e}")
         return puissance_liberee
@@ -1002,8 +1004,8 @@ class Repartiteur(TacheFile):
             equipement.join(1)
 
     def run(self) -> None:
+        logger.info("Lancement de la tache du répartiteur")
         while not self.arret.is_set():
-            logger.info("Lancement de la tache du répartiteur")
             try:
                 donnees = self.queue.get()
                 self.semaphore.acquire()
@@ -1286,7 +1288,7 @@ class SuiviPuissance(TacheFile):
                             logger.debug(f"{__class__.__name__} - {releve}")
                             if releve.datation == self.puissance.datation:
                                 # Compléter le regroupement avec le relevé de l'onduleur
-                                self.puissance.compteur = releve.puissance
+                                self.puissance.onduleur = releve.puissance
                                 self.complet = True
                             else:
                                 # Initier le regroupement de la période
@@ -1496,7 +1498,7 @@ if __name__ == "__main__":
     lancer()
     # Attendre une demande d'arrêt
     # surveiller()
-    uvicorn.run(rest, host='127.0.0.1', port=7890)
+    uvicorn.run(rest, host='0.0.0.0', port=7890)
     # Arrêter en fermant les ressources
     arreter()
     logger.info("Application solaire arrêtée")
