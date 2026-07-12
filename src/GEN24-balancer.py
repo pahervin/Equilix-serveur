@@ -312,6 +312,12 @@ class SuiviMeteo(SuiviPeriodique):
         self.inclinaison = 0
         self.azimuth = 0
 
+        cache_session = requests_cache.CachedSession('.cache', expire_after=3600)
+        retry_session = retry(cache_session, retries=5, backoff_factor=0.2)
+        self.openmeteo = openmeteo_requests.Client(session=retry_session)
+        self.heure_coucher:int = HeuresParJour
+        self.previsions:List[Prevision] = []
+
     def configurer(self, configuration:Dict[str,str]) -> None:
         logger.info("Configuration du suivi météo")
         for cle in ["url","duree_calcul"]:
@@ -324,12 +330,6 @@ class SuiviMeteo(SuiviPeriodique):
                 case "duree_calcul":
                     # Temps de calcul de prévisions météo sur OpenMeteo
                     self.duree_calcul = int(valeur)
-
-        cache_session = requests_cache.CachedSession('.cache', expire_after=3600)
-        retry_session = retry(cache_session, retries=5, backoff_factor=0.2)
-        self.openmeteo = openmeteo_requests.Client(session=retry_session)
-        self.heure_coucher:int = HeuresParJour
-        self.previsions:List[Prevision] = []
 
     def definir_installation(self, configuration:Dict[str,str]) -> None:
         """
@@ -460,6 +460,7 @@ class Stockage(TacheFile):
             self.semaphore.release()
 
     def sauvegarder(self) -> None:
+        #TODO Rotation annuelle du fichier de BdD
         try:
             self.semaphore.acquire()
             logger.debug(f"Lancemement de la sauvegarde dans {self.db_file_path}")
@@ -695,7 +696,7 @@ class Stockage(TacheFile):
                     )
 
             self.connexion.commit()
-            logger.info("Données météo stockées en mémoire (GMT+0).")
+            logger.debug("Données météo stockées en mémoire (GMT+0).")
         except Exception as e:
             logger.error(f"Erreur stockage meteo : {e}")
 
@@ -727,6 +728,10 @@ class Equipement(TacheFile):
         self.demande_energie:float = 0.0
         self.puissance_consommee:float = 0.0
         self.en_fonctionnement:bool = False
+
+    @abstractmethod
+    def configurer(self, configuration:Dict[str,Any]) -> None:
+        pass
 
     @abstractmethod
     def estimer_demande(self, datation:int) -> None:
@@ -833,8 +838,10 @@ class EquipementAriston(EquipementToutOuRien):
         self.demande_energie = (self.temperature_jour-self.temperature_eau) * self.capacite * EnergieParDegreLitre
         # Demander le rafraichissement de l'état
         if datation % self.periode_suivi == 0:
+            self.semaphore.acquire()
             action = Equipement.Action('suivi',0)
             self.queue.put(action)
+            self.semaphore.release()
 
     def reserver_energie(self, energies:List[Energie], solaire_pur:bool) -> None:
         demande = (self.temperature_jour-self.temperature_eau) * self.capacite * EnergieParDegreLitre
@@ -850,6 +857,7 @@ class EquipementAriston(EquipementToutOuRien):
     def reduire_puissance(self, puissance_disponible:float) -> float:
         puissance_liberee = super().reduire_puissance(puissance_disponible)
         try:
+            self.semaphore.acquire()
             if puissance_liberee > 0.0 and self.temperature_consigne >= self.temperature_jour:
                 action = Equipement.Action('temperature_consigne',self.temperature_min)
                 self.queue.put(action)
@@ -857,16 +865,21 @@ class EquipementAriston(EquipementToutOuRien):
                 puissance_liberee = 0.0
         except Exception as e:
             logger.error(f"{__class__}.{__name__} : {e}")
+        finally:
+            self.semaphore.release()
         return puissance_liberee
 
     def augmenter_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
         puissance_reservable = super().augmenter_puissance(puissance_disponible, mode_energie)
         try:
+            self.semaphore.acquire()
             if puissance_reservable > 0.0 and self.temperature_consigne < self.temperature_jour:
                 action = Equipement.Action('temperature_consigne',self.temperature_jour)
                 self.queue.put(action)
         except Exception as e:
             logger.error(f"{__class__}.{__name__} : {e}")
+        finally:
+            self.semaphore.release()
         return puissance_reservable
 
     def run(self) -> None:
@@ -923,7 +936,8 @@ class Repartiteur(TacheFile):
         self.periodes_energie:List[PeriodeEnergie] = [PeriodeEnergie(0,SecondesParJour, ModeEnergie.HeureCreuseEtSolaire)]
         self.mode_courant:ModeEnergie = ModeEnergie.Indefini
         self.semaphore = Semaphore()
-        self.puissance_instantanees:Dict[str,float] = {}
+        self.puissance_consommee = 0.0
+        self.puissances_instantanees:Dict[str,float] = {}
 
     def configurer(self, configuration:Dict[str,str]) -> None:
         logger.info("Configuration du répartiteur")
@@ -977,9 +991,10 @@ class Repartiteur(TacheFile):
                 case _:
                     logger.fatal(f"{__class__.__name__} - équipement non implémenté : {nom_equipement}")
                     break
-            equipement.configurer(configuration[nom_equipement])
-            equipement.abonner(clients)
-            equipements.append(equipement)
+            if equipement:
+                equipement.configurer(configuration[nom_equipement])
+                equipement.abonner(clients)
+                equipements.append(equipement)
         self.equipements = sorted(equipements, key=attrgetter('priorite'))
 
     def lire_puissances_installees(self) -> Dict[str, float]:
@@ -1053,7 +1068,7 @@ class Repartiteur(TacheFile):
                     puissance_disponible = 0.0
             if not self.mode_courant == mode_energie:
                 self.mode_courant = mode_energie
-                logger.info(f"Mode énergie : {mode_energie}, puissance compteur : {puissance.compteur}")
+                logger.info(f"Mode énergie : {mode_energie}, puissances compteur : {puissance.compteur} / onduleur : {puissance.onduleur}" )
         return puissance_disponible
 
     def repartir(self, puissance:Puissances) -> None:
@@ -1086,13 +1101,14 @@ class Repartiteur(TacheFile):
         maintenant = dt.now(timezone.utc).timestamp()
         # Calculer l'irradiance moyenne sur les prévisions futures
         irradiance_moyenne = 0.0
+        duree_prevision = (len(previsions) - DureePrevisionPassee) / QuartHeureParHeure
         for index in range(DureePrevisionPassee, len(previsions)-1):
             irradiance_moyenne += previsions[index].irradiance
         irradiance_moyenne /= (len(previsions) - DureePrevisionPassee)
         # Mémoriser la prévision moyenne d'irradiance en début de journée
-        if len(previsions) == HeuresParJour * QuartHeureParHeure + DureePrevisionPassee:
+        if duree_prevision == HeuresParJour:
             self.irradiance_moyenne = irradiance_moyenne
-            logger.info(f"Energie estimée sur 24h : {round(self.irradiance_moyenne * self.rendement_surface * HeuresParJour)} Wh")
+        logger.info(f"Energie estimée sur {duree_prevision}h : {round(self.irradiance_moyenne * self.rendement_surface * duree_prevision)} Wh")
 
         # Estimer la production au lancement, puis en journée
         if (previsions[DureePrevisionPassee].jour or self.mode_courant == ModeEnergie.Indefini) and irradiance_moyenne > self.irradiance_moyenne /2:
@@ -1116,7 +1132,7 @@ class Repartiteur(TacheFile):
                     heure_creuse_utc = heure_creuse_locale.astimezone(tz.tzutc())
                     horaire_utc = heure_creuse_utc.timestamp() % SecondesParJour
                     # Aligner les periodes heures creuses avec les périodes de prévision
-                    horaire_utc = (horaire_utc // SecondesParQuartHeure) * SecondesParQuartHeure
+                    horaire_utc = (int(horaire_utc) // SecondesParQuartHeure) * SecondesParQuartHeure
                     if horaire_utc in energies:
                         # Ajouter l'énergie de l'abonnement à l'énergie solaire en periode solaire
                         energies[horaire_utc].heures_creuses = tranche_heure_creuse
@@ -1136,7 +1152,6 @@ class Repartiteur(TacheFile):
         :param energies: prévision de la production solaire par 1/4 heure
         """
         self.periodes_energie = []
-        debut_periode = 0
         # Prioriser la planification de consommation de la production solaire sur les périodes de faible production
         energies_croissantes = sorted(energies, key=attrgetter('solaire'))
         # Simuler l'utilisation de l'énergie par les equipements
@@ -1189,7 +1204,7 @@ class Repartiteur(TacheFile):
                 debut_periode = energie.heure
                 production_solaire = (energie.solaire > 0.0)
                 heure_creuse = (energie.heures_creuses > 0.0)
-        mode_periode:ModeEnergie = self.definir_mode_periode(heure_creuse, production_solaire, mode_normal, mode_reduit)
+        mode_periode = self.definir_mode_periode(heure_creuse, production_solaire, mode_normal, mode_reduit)
         self.periodes_energie.append(PeriodeEnergie(debut_periode, energie.heure, mode_periode))
         minuit = dt.now().replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=tz.tzlocal())
         bornes_utc:List[int] = []
@@ -1314,7 +1329,7 @@ class SuiviEnergie(TacheFile):
         self.semaphore = Semaphore()
         self.cumul = Cumuls()
         self.complet:bool = False
-        self.stockage:Stockage
+        self.stockage:Stockage = None
 
     def run(self) -> None:
         """
@@ -1421,17 +1436,6 @@ def lancer() -> None:
     compteur.start()
     onduleur.start()
 
-def surveiller() -> None:
-    """
-    Boucle en attendant une action CTRL-C
-    """
-    logger.info("Surveillance de l'application solaire")
-    try:
-        while True:
-            suivi_meteo.join(compteur.periode)
-    except :
-        logger.info("Arrêt par l'utilisateur")
-
 def arreter():
     """
     Arrête successivement les taches de l'application dans le respect de leurs dépendances.
@@ -1497,7 +1501,6 @@ if __name__ == "__main__":
     # Lancer l'application
     lancer()
     # Attendre une demande d'arrêt
-    # surveiller()
     uvicorn.run(rest, host='0.0.0.0', port=7890)
     # Arrêter en fermant les ressources
     arreter()
