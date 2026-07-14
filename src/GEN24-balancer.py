@@ -38,6 +38,8 @@ SecondesParJour:int = (HeuresParJour * SecondesParHeure)
 GrammeParLitre:int = 1000
 JouleParGrammeKelvin:float = 4.18
 EnergieParDegreLitre:float = JouleParGrammeKelvin * GrammeParLitre / SecondesParHeure
+PrecisionTemperatureChauffeEau = 1.5
+
 
 class ModeEnergie(Enum):
     Indefini = 0
@@ -95,13 +97,11 @@ class Energie:
     planifiee:float = 0.0
 
 @dataclass
-class ConfigAriston:
-    username:str
-    password:str
-    gateway:str
-    puissance:float
-    temperature_min:float
-    temperature_max:float
+class ChauffeEau:
+    datation:int = 0
+    temperature_consigne:float = 0.0
+    temperature_eau:float = 0.0
+    en_chauffe:bool = False
 
 class TacheArretable(Thread):
     def __init__(self):
@@ -389,6 +389,7 @@ class SuiviMeteo(SuiviPeriodique):
             # Récupérer les données par 1/4h
             horaires = reponses[0].Minutely15()
             jour_avant:bool = False
+            self.previsions.clear()
             for i,datation in enumerate(range(horaires.Time(), horaires.TimeEnd(), horaires.Interval())):
                 temperature:float = horaires.Variables(0).Values(i)
                 vitesse_vent:float = horaires.Variables(1).Values(i)
@@ -462,7 +463,6 @@ class Stockage(TacheFile):
     def sauvegarder(self) -> None:
         #TODO Rotation annuelle du fichier de BdD
         try:
-            self.semaphore.acquire()
             logger.debug(f"Lancemement de la sauvegarde dans {self.db_file_path}")
             connexion_fichier = sqlite3.connect(self.db_file_path, check_same_thread=True)
             self.connexion.backup(connexion_fichier)
@@ -470,8 +470,6 @@ class Stockage(TacheFile):
             logger.info(f"Sauvegarde enregistrée dans {self.db_file_path}")
         except sqlite3.DatabaseError:
             logger.error("La sauvegarde de la BdD a échouée")
-        finally:
-            self.semaphore.release()
 
     def fermer(self) -> None:
         try:
@@ -550,6 +548,22 @@ class Stockage(TacheFile):
         self.connexion.commit()
         self.semaphore.release()
 
+    def creer_table_chauffe_eau(self) -> None:
+        self.semaphore.acquire()
+        curseur = self.connexion.cursor()
+        curseur.execute('''
+                        CREATE TABLE IF NOT EXISTS chauffe_eau
+                        (
+                            datation INTEGER NOT NULL,
+                            consigne REAL,
+                            temperature_eau REAL,
+                            en_chauffe BOOLEAN,
+                            PRIMARY KEY (datation)
+                        )
+                    ''')
+        self.connexion.commit()
+        self.semaphore.release()
+
     def run(self) -> None:
         logger.info("Lancement de la tache de stockage en BdD")
         while not self.arret.is_set():
@@ -561,6 +575,13 @@ class Stockage(TacheFile):
                         self.stocker_puissances(donnees)
                     case Cumuls.__name__:
                         self.stocker_cumuls(donnees)
+                        # Sauvegarde quotidienne de la base
+                        cumul:Cumuls = donnees
+                        if cumul.datation % SecondesParJour == 0:  # Il est 0h UTC
+                            self.sauvegarder()
+                            self.initier_journee(cumul.datation)
+                    case ChauffeEau.__name__:
+                        self.stocker_chauffe_eau(donnees)
                     case list.__name__:
                         match type(donnees[0]).__name__:
                             case Prevision.__name__:
@@ -606,6 +627,26 @@ class Stockage(TacheFile):
                     "energie_produite": cumuls.produite,
                     "energie_consommee": cumuls.consommee,
                     "energie_injectee": cumuls.injectee
+                }
+            )
+            self.connexion.commit()
+        except Exception as e:
+            logger.error(f"Erreur stockage onduleur : {e}")
+
+    def stocker_chauffe_eau(self, chauffe_eau:ChauffeEau) -> None:
+        try:
+            curseur = self.connexion.cursor()
+            # Stockage des données solaires
+            curseur.execute(
+                '''
+                INSERT OR REPLACE INTO chauffe_eau
+                VALUES (:datation, :consigne, :temperature_eau, :en_chauffe)
+                ''',
+                {
+                    "datation": chauffe_eau.datation,
+                    "consigne": chauffe_eau.temperature_consigne,
+                    "temperature_eau": chauffe_eau.temperature_eau,
+                    "en_chauffe": chauffe_eau.en_chauffe
                 }
             )
             self.connexion.commit()
@@ -700,15 +741,47 @@ class Stockage(TacheFile):
         except Exception as e:
             logger.error(f"Erreur stockage meteo : {e}")
 
-    def initier_journee(self) -> None:
-        self.semaphore.acquire()
+    def initier_journee(self, datation:int) -> None:
         cursor = self.connexion.cursor()
         # Vider la table des puissances
         cursor.execute('''
             DELETE FROM puissance
         ''')
         self.connexion.commit()
+
+    def tronquer_chauffe_eau(self, datation:int) -> None:
+        self.semaphore.acquire()
+        cursor = self.connexion.cursor()
+        jour = dt.fromtimestamp(datation, tz=timezone.utc).timetuple().tm_yday
+        cursor.execute(
+            '''
+            DELETE FROM chauffe_eau
+            WHERE 
+                datation < :datation
+            ''',
+            {
+                "datation": datation
+            })
+        self.connexion.commit()
         self.semaphore.release()
+
+    def obtenir_temperature_eau_min(self) -> float:
+        self.semaphore.acquire()
+        cursor = self.connexion.cursor()
+        self.execute = cursor.execute('''
+            SELECT avg(temperature_min) temperature_min_moy
+            FROM (
+                SELECT min(temperature_eau) temperature_min
+                FROM chauffe_eau
+                WHERE
+                    en_chauffe = TRUE
+                GROUP BY 
+                    strftime("j", datation)
+            )
+        ''')
+        temperature_min = cursor.fetchone()[0]
+        self.semaphore.release()
+        return temperature_min
 
 
 class Equipement(TacheFile):
@@ -796,26 +869,23 @@ class EquipementToutOuRien(Equipement):
         puissance_liberee:float = 0.0
         if puissance_disponible < 0.0 and self.en_fonctionnement:
             puissance_liberee = self.puissance_consommee
-            self.puissance_consommee = 0.0
         return puissance_liberee
 
     def augmenter_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
-        puissance_reservable = self.puissance_max-self.puissance_consommee
-        if puissance_disponible > puissance_reservable * (1.0 + self.marge_activation/100.0) and not self.en_fonctionnement :
+        puissance_reservable = 0.0
+        if puissance_disponible > self.puissance_max * (1.0 + self.marge_activation/100.0) and not self.en_fonctionnement :
             # Affecter la puissance necessaire à l'équipement
-            self.puissance_consommee = self.puissance_max
-        else:
-            # Ne pas prélever de puissance supplementaire
-            puissance_reservable = 0.0
+            puissance_reservable = self.puissance_max
         return puissance_reservable
 
 
 class EquipementAriston(EquipementToutOuRien):
-    def __init__(self,nom:str):
+    def __init__(self, nom:str, stockage:Stockage) -> None:
         super().__init__(nom)
         self.semaphore = Semaphore()
         self.temperature_eau:float = 0.0
         self.temperature_consigne : float = 0.0
+        self.stockage:Stockage = stockage
 
     def configurer(self, configuration:Dict[str,str]) -> None:
         logger.info(f"Configuration de l'équipement Ariston")
@@ -839,7 +909,7 @@ class EquipementAriston(EquipementToutOuRien):
         # Demander le rafraichissement de l'état
         if datation % self.periode_suivi == 0:
             self.semaphore.acquire()
-            action = Equipement.Action('suivi',0)
+            action = Equipement.Action('suivi', datation)
             self.queue.put(action)
             self.semaphore.release()
 
@@ -885,7 +955,8 @@ class EquipementAriston(EquipementToutOuRien):
     def run(self) -> None:
         logger.info("Lancement de la tache de l'equipement Ariston")
         self.equipt = ariston.hello(self.username,self.password,self.gateway,language_tag='fr-FR')
-        self.estimer_demande(0)
+        datation:int = 0
+        self.estimer_demande(datation)
         while not self.arret.is_set():
             try:
                 action:Equipement.Action = self.queue.get()
@@ -899,7 +970,7 @@ class EquipementAriston(EquipementToutOuRien):
                         if not self.equipt.water_heater_mode_value == LuxPlantMode.BOOST:
                             self.equipt.api.set_evo_mode(self.gateway,action.valeur)
                     case 'suivi':
-                        pass
+                        datation = int(action.valeur)
                 self.equipt.update_state()
                 self.temperature_eau = copy.deepcopy(self.equipt.water_heater_current_temperature)
                 en_fonctionnement = copy.deepcopy(self.equipt.is_heating)
@@ -911,6 +982,23 @@ class EquipementAriston(EquipementToutOuRien):
                     self.puissance_consommee = self.puissance_max
                 else:
                     self.puissance_consommee = 0.0
+                if datation:
+                    # Diffuser l'état du chauffe-eau
+                    chauffe_eau = ChauffeEau(datation, self.temperature_consigne, self.temperature_eau, self.en_fonctionnement)
+                    for client in self.clients:
+                        client.queue.put(chauffe_eau)
+                    if datation % SecondesParJour == 0:
+                        # Ajuster la consigne de temperature à la demande une fois par jour
+                        temperature_min = self.stockage.obtenir_temperature_eau_min()
+                        if temperature_min:
+                            if temperature_min + PrecisionTemperatureChauffeEau > self.temperature_min:
+                                self.temperature_jour -= 1.0
+                            elif temperature_min < self.temperature_max:
+                                self.temperature_jour += 1.0
+                            logger.info(f"Chauffe eau - temperature min moyenne : {temperature_min} -> consigne : {self.temperature_jour}")
+                        # Limiter à 7 jours l'analyse de la demande
+                        anciennete = dt.fromtimestamp(datation) - timedelta(days=7)
+                        self.stockage.tronquer_chauffe_eau(anciennete.timestamp())
             except Exception as e:
                 logger.error(f"Equipement Ariston : {e}")
             finally:
@@ -919,8 +1007,9 @@ class EquipementAriston(EquipementToutOuRien):
 
 
 class Repartiteur(TacheFile):
-    def __init__(self):
+    def __init__(self, stockage:Stockage):
         super().__init__(0)
+        self.stockage = stockage
         self.nb_panneaux = 0.0
         self.surface_panneau = 0.0
         self.rendement_panneau = 0.0
@@ -987,7 +1076,7 @@ class Repartiteur(TacheFile):
                 case 'consommation de fond':
                     equipement = ConsommationDeFond(nom_equipement)
                 case 'ariston':
-                    equipement = EquipementAriston(nom_equipement)
+                    equipement = EquipementAriston(nom_equipement, self.stockage)
                 case _:
                     logger.fatal(f"{__class__.__name__} - équipement non implémenté : {nom_equipement}")
                     break
@@ -1195,6 +1284,7 @@ class Repartiteur(TacheFile):
         production_solaire: bool = (energies[0].solaire > 0.0)
         heure_creuse:bool = (energies[0].heures_creuses > 0.0)
         mode_periode:ModeEnergie = ModeEnergie.Indefini
+        self.periodes_energie.clear()
         for energie in energies:
             # Définir les périodes sur les changements planifiés
             if (energie.solaire > 0.0) != production_solaire or (energie.heures_creuses > 0.0) != heure_creuse:
@@ -1329,17 +1419,12 @@ class SuiviEnergie(TacheFile):
         self.semaphore = Semaphore()
         self.cumul = Cumuls()
         self.complet:bool = False
-        self.stockage:Stockage = None
 
     def run(self) -> None:
         """
         Regroupe les relevés d'énergie indépendamment de leur ordre de réception
         """
         logger.info("Lancement de la tache de suivi de l'energie")
-        for client in self.clients:
-            if isinstance(client, Stockage):
-                self.stockage = client
-                break
         while not self.arret.is_set():
             try:
                 donnee = self.queue.get()
@@ -1374,10 +1459,6 @@ class SuiviEnergie(TacheFile):
                         # Diffuser les cumuls d'énergie
                         for client in self.clients:
                             client.queue.put(self.cumul)
-                        # Sauvegarde quotidienne de la base
-                        if self.cumul.datation % SecondesParJour == 0:  # Il est 0h UTC
-                            self.stockage.sauvegarder()
-                            self.stockage.initier_journee()
                     self.semaphore.release()
             except Exception as e:
                 logger.error(f"Tache de suivi de l'énergie : {e}")
@@ -1398,7 +1479,7 @@ suivi_meteo = SuiviMeteo()
 stockage = Stockage()
 suivi_puissance = SuiviPuissance()
 suivi_energie = SuiviEnergie()
-repartiteur = Repartiteur()
+repartiteur = Repartiteur(stockage)
 
 rest = FastAPI(root_path='/suivi_solaire')
 
@@ -1427,6 +1508,7 @@ def lancer() -> None:
     stockage.creer_table_meteo()
     stockage.creer_table_onduleur()
     stockage.creer_table_puissance()
+    stockage.creer_table_chauffe_eau()
     stockage.creer_table_ecart()
     stockage.start()
     repartiteur.lancer()
