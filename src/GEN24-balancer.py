@@ -207,6 +207,7 @@ class SuiviCompteur(SuiviPeriodique):
                     if client:
                         client.queue.put(self.releve)
             except SunSpecModbusClientException as e:
+                # TODO gérer les pertes de connection
                 logger.error(f"Perte de communication avec le compteur {e}")
                 self.modbus.disconnect()
                 self.modbus.connect()
@@ -280,6 +281,7 @@ class SuiviOnduleur(SuiviPeriodique):
                     if client:
                         client.queue.put(self.releve)
             except SunSpecModbusClientException as e:
+                # TODO gérer les pertes de connection
                 logger.error(f"Perte de communication avec l'onduleur {e}")
                 self.modbus.disconnect()
                 self.modbus.connect()
@@ -312,7 +314,7 @@ class SuiviMeteo(SuiviPeriodique):
         self.inclinaison = 0
         self.azimuth = 0
 
-        cache_session = requests_cache.CachedSession('.cache', expire_after=3600)
+        cache_session = requests_cache.CachedSession('.cache', expire_after=900)
         retry_session = retry(cache_session, retries=5, backoff_factor=0.2)
         self.openmeteo = openmeteo_requests.Client(session=retry_session)
         self.heure_coucher:int = HeuresParJour
@@ -362,8 +364,11 @@ class SuiviMeteo(SuiviPeriodique):
         """
         duree:int = 0
         heure = dt.fromtimestamp(heure_prevision).timetuple().tm_hour
-        if heure == 0 or self.heure_coucher == HeuresParJour:
-            # Demander les prévisions de toute la journée
+        # Initier les prévisions au démarrage de l'appli
+        if self.heure_coucher == HeuresParJour:
+            heure = 0
+        if heure == 0:
+            # Demander les prévisions sur 24h
             duree = HeuresParJour * QuartHeureParHeure
         elif self.heure_coucher > heure:
             # Demander les prévisions jusqu'au coucher du soleil
@@ -398,8 +403,8 @@ class SuiviMeteo(SuiviPeriodique):
                 prevision : Prevision = Prevision(datation, temperature, vitesse_vent, irradiance, jour)
                 self.previsions.append(prevision)
                 if heure == 0 and jour_avant and not jour:
-                    jour_avant = jour
-                    self.heure_coucher = dt.fromtimestamp(datation).timetuple().tm_hour
+                    self.heure_coucher = dt.fromtimestamp(datation, timezone.utc).timetuple().tm_hour
+                jour_avant = jour
         except Exception as e:
             logger.error(f"Erreur Open-Meteo : {e}")
 
@@ -898,6 +903,7 @@ class EquipementAriston(EquipementToutOuRien):
         self.capacite:float = float(configuration["capacite"])
         self.puissance_max:float = float(configuration["puissance"])
         self.temperature_max:float = float(configuration["temperature_max"])
+        # TODO Récupérer en BdD la dernière consigne ajustée
         self.temperature_jour:float = float(configuration["temperature_jour"])
         self.temperature_min:float = float(configuration["temperature_min"])
         self.periode_suivi:int = int(configuration["periode_suivi"])
@@ -997,6 +1003,7 @@ class EquipementAriston(EquipementToutOuRien):
                                 self.temperature_jour += 1.0
                             logger.info(f"Chauffe eau - temperature min moyenne : {temperature_min} -> consigne : {self.temperature_jour}")
                         # Limiter à 7 jours l'analyse de la demande
+                        # TODO paramétrer la plage d'analyse
                         anciennete = dt.fromtimestamp(datation) - timedelta(days=7)
                         self.stockage.tronquer_chauffe_eau(anciennete.timestamp())
             except Exception as e:
@@ -1191,7 +1198,7 @@ class Repartiteur(TacheFile):
         # Calculer l'irradiance moyenne sur les prévisions futures
         irradiance_moyenne = 0.0
         duree_prevision = (len(previsions) - DureePrevisionPassee) / QuartHeureParHeure
-        for index in range(DureePrevisionPassee, len(previsions)-1):
+        for index in range(DureePrevisionPassee, len(previsions)):
             irradiance_moyenne += previsions[index].irradiance
         irradiance_moyenne /= (len(previsions) - DureePrevisionPassee)
         # Mémoriser la prévision moyenne d'irradiance en début de journée
@@ -1321,7 +1328,8 @@ class Repartiteur(TacheFile):
                     and borne_utc // SecondesParQuartHeure == self.periodes_energie[i].debut // SecondesParQuartHeure):
                 self.periodes_energie[i].debut = borne_utc
         # Recaler la fin de la dernière période
-        if borne_utc // SecondesParQuartHeure == self.periodes_energie[i].fin // SecondesParQuartHeure:
+        if (i < len(self.periodes_energie)
+                and borne_utc // SecondesParQuartHeure == self.periodes_energie[i].fin // SecondesParQuartHeure):
             self.periodes_energie[i].fin = borne_utc
 
     def definir_mode_periode(self, heure_creuse:bool, production_solaire:bool, mode_normal:ModeEnergie, mode_reduit:ModeEnergie) -> ModeEnergie:
