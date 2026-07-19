@@ -47,7 +47,7 @@ class ModeEnergie(Enum):
     HeureCreuseMajoritaire = 2
     HeureCreuseEtSolaire =  3
     SolaireMajoritaire = 4
-    SolairePur = 5
+    SolaireSeul = 5
 
 @dataclass
 class ReleveCompteur:
@@ -781,12 +781,29 @@ class Stockage(TacheFile):
                 WHERE
                     en_chauffe = TRUE
                 GROUP BY 
-                    strftime("j", datation)
+                    strftime("%F", datetime(datation,'unixepoch'))
             )
         ''')
         temperature_min = cursor.fetchone()[0]
         self.semaphore.release()
         return temperature_min
+
+    def obtenir_temperature_consigne(self, datation_min) -> float:
+        self.semaphore.acquire()
+        cursor = self.connexion.cursor()
+        self.execute = cursor.execute(
+            '''
+            SELECT max(consigne) consigne
+            FROM chauffe_eau
+            WHERE
+                datation > :datation_min
+            ''',
+            {
+              "datation_min" : datation_min
+            })
+        consigne = cursor.fetchone()[0]
+        self.semaphore.release()
+        return consigne
 
 
 class Equipement(TacheFile):
@@ -961,7 +978,15 @@ class EquipementAriston(EquipementToutOuRien):
     def run(self) -> None:
         logger.info("Lancement de la tache de l'equipement Ariston")
         self.equipt = ariston.hello(self.username,self.password,self.gateway,language_tag='fr-FR')
-        datation:int = 0
+        # Recuperer la dernière consigne appliquée
+        maintenant = dt.now(timezone.utc)
+        date_min_consigne = maintenant.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+        derniere_consigne = self.stockage.obtenir_temperature_consigne(date_min_consigne.timestamp())
+        logger.info(f"{__class__.__name__} : récupération consigne: {derniere_consigne}°C")
+        if derniere_consigne:
+            self.temperature_jour = derniere_consigne
+        datation = int(maintenant.timestamp()) // self.periode_suivi * self.periode_suivi
+        # Initier le suivi du chauffe-eau
         self.estimer_demande(datation)
         while not self.arret.is_set():
             try:
@@ -969,7 +994,7 @@ class EquipementAriston(EquipementToutOuRien):
                 self.semaphore.acquire()
                 match action.commande:
                     case 'temperature_consigne':
-                        logger.info(f"{__class__.__name__} : consigne température = {action.valeur}")
+                        logger.info(f"{__class__.__name__} : consigne température = {action.valeur}°C")
                         self.equipt.api.set_evo_temperature(self.gateway,round(float(action.valeur), 0))
                     case 'mode':
                         logger.info(f"{__class__.__name__} : mode = {action.valeur}")
@@ -983,29 +1008,28 @@ class EquipementAriston(EquipementToutOuRien):
                 self.temperature_consigne = copy.deepcopy(self.equipt.water_heater_target_temperature)
                 if not en_fonctionnement == self.en_fonctionnement:
                     self.en_fonctionnement = en_fonctionnement
-                    logger.info(f"{__class__.__name__} : en fonction = {self.en_fonctionnement}, température = {self.temperature_eau}")
+                    logger.info(f"{__class__.__name__} : en fonction = {self.en_fonctionnement}, température = {self.temperature_eau}°C")
                 if self.en_fonctionnement:
                     self.puissance_consommee = self.puissance_max
                 else:
                     self.puissance_consommee = 0.0
-                if datation:
-                    # Diffuser l'état du chauffe-eau
-                    chauffe_eau = ChauffeEau(datation, self.temperature_consigne, self.temperature_eau, self.en_fonctionnement)
-                    for client in self.clients:
-                        client.queue.put(chauffe_eau)
-                    if datation % SecondesParJour == 0:
-                        # Ajuster la consigne de temperature à la demande une fois par jour
-                        temperature_min = self.stockage.obtenir_temperature_eau_min()
-                        if temperature_min:
-                            if temperature_min + PrecisionTemperatureChauffeEau > self.temperature_min:
-                                self.temperature_jour -= 1.0
-                            elif temperature_min < self.temperature_max:
-                                self.temperature_jour += 1.0
-                            logger.info(f"Chauffe eau - temperature min moyenne : {temperature_min} -> consigne : {self.temperature_jour}")
-                        # Limiter à 7 jours l'analyse de la demande
-                        # TODO paramétrer la plage d'analyse
-                        anciennete = dt.fromtimestamp(datation) - timedelta(days=7)
-                        self.stockage.tronquer_chauffe_eau(anciennete.timestamp())
+                # Diffuser l'état du chauffe-eau
+                chauffe_eau = ChauffeEau(datation, self.temperature_consigne, self.temperature_eau, self.en_fonctionnement)
+                for client in self.clients:
+                    client.queue.put(chauffe_eau)
+                if datation % SecondesParJour == 0:
+                    # Ajuster la consigne de temperature à la demande une fois par jour
+                    temperature_min = self.stockage.obtenir_temperature_eau_min()
+                    if temperature_min:
+                        if temperature_min > self.temperature_min + PrecisionTemperatureChauffeEau:
+                            self.temperature_jour -= 1.0
+                        elif temperature_min < self.temperature_max:
+                            self.temperature_jour += 1.0
+                        logger.info(f"Chauffe eau - temperature min moyenne : {temperature_min}°C -> consigne : {self.temperature_jour}°C")
+                    # Limiter à 7 jours l'analyse de la demande
+                    # TODO paramétrer la plage d'analyse
+                    anciennete = dt.fromtimestamp(datation) - timedelta(days=7)
+                    self.stockage.tronquer_chauffe_eau(anciennete.timestamp())
             except Exception as e:
                 logger.error(f"Equipement Ariston : {e}")
             finally:
@@ -1142,13 +1166,13 @@ class Repartiteur(TacheFile):
         if puissance.compteur > self.puissance_abonnement:
             puissance_disponible = self.puissance_abonnement - puissance.compteur
         else:
-            mode_energie:ModeEnergie = ModeEnergie.SolairePur
+            mode_energie:ModeEnergie = ModeEnergie.Minimal
             for periode_energie in self.periodes_energie:
                 if periode_energie.debut <= puissance.datation % SecondesParJour < periode_energie.fin:
                     mode_energie = periode_energie.mode_energie
                     break
             match mode_energie:
-                case ModeEnergie.SolairePur:
+                case ModeEnergie.SolaireSeul:
                     # En solaire pur les équipements ne doivent pas puisser sur le reseau
                     puissance_disponible = -puissance.compteur
                 case ModeEnergie.SolaireMajoritaire:
@@ -1259,7 +1283,7 @@ class Repartiteur(TacheFile):
         # Vérifier si la demande est couverte par la production estimée
         if energie_demandee <= energie_planifiee:
             # Planifier la consommation de l'énergie uniquement sur la production solaire
-            self.planifier_periodes(energies, ModeEnergie.SolairePur, ModeEnergie.Minimal)
+            self.planifier_periodes(energies, ModeEnergie.SolaireSeul, ModeEnergie.Minimal)
         # Vérifier que la demande est couverte par la production majorée
         elif energie_planifiee * 2 >  energie_demandee:
             # PLanifier la consommation de l'énergie sur production solaire avec débordement sur l'abonnement
@@ -1355,7 +1379,7 @@ class Repartiteur(TacheFile):
                     mode_periode = mode_normal
                 case ModeEnergie.SolaireMajoritaire:
                     mode_periode = mode_reduit
-                case ModeEnergie.SolairePur:
+                case ModeEnergie.SolaireSeul:
                     mode_periode = mode_reduit
         elif production_solaire:
             mode_periode = mode_normal
