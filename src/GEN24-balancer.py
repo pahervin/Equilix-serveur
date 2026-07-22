@@ -68,6 +68,29 @@ class PeriodeEnergie:
     fin:int
     mode_energie:ModeEnergie
 
+    def etendre(self,heure, periode) -> bool:
+        if (self.fin == heure):
+            self.fin += periode
+            return True
+        else:
+            return False
+
+    def aligner(self, borne:int, periode:int) -> int:
+        borne_periode = borne // periode * periode
+        precedance = 0
+        if borne_periode < self.debut:
+            precedance = -1
+        elif borne_periode > self.fin:
+            precedance = 1
+        else:
+            if borne_periode == self.debut:
+                self.debut = borne
+                precedance = -1
+            elif borne_periode == self.fin:
+                self.fin = borne
+                precedance = 1
+        return precedance
+
 @dataclass
 class Prevision:
     datation:int
@@ -95,6 +118,36 @@ class Energie:
     solaire:float = 0.0
     heures_creuses:float = 0.0
     planifiee:float = 0.0
+
+    def est_fusionable(self, autre) -> bool:
+        return not(((self.solaire > 0.0) ^ (autre.solaire > 0.0)) or ((self.heures_creuses > 0.0) ^ (autre.heures_creuses > 0.0)))
+
+    def definir_mode(self, mode_normal:ModeEnergie, mode_reduit:ModeEnergie) -> ModeEnergie:
+        """
+        Factorise la définition du mode d'énergie en fonction du contexte de la période
+
+        :param mode_normal: Mode normal de la planification
+        :param mode_reduit: Mode reduit de la planification
+        :return: le mode défini pour la période
+        """
+        mode_periode:ModeEnergie = ModeEnergie.Indefini
+        if self.heures_creuses == 0.0 and self.solaire == 0.0:
+            mode_periode = mode_reduit
+        elif self.heures_creuses > 0.0 and self.solaire == 0.0:
+            match mode_normal:
+                case ModeEnergie.Minimal:
+                    mode_periode = mode_reduit
+                case ModeEnergie.HeureCreuseMajoritaire:
+                    mode_periode = mode_normal
+                case ModeEnergie.HeureCreuseEtSolaire:
+                    mode_periode = mode_normal
+                case ModeEnergie.SolaireMajoritaire:
+                    mode_periode = mode_reduit
+                case ModeEnergie.SolaireSeul:
+                    mode_periode = mode_reduit
+        elif self.solaire > 0.0:
+            mode_periode = mode_normal
+        return mode_periode
 
 @dataclass
 class ChauffeEau:
@@ -1313,22 +1366,19 @@ class Repartiteur(TacheFile):
         :param mode_normal: Mode d'énergie normal déduit de l'évaluation de la demande
         :param mode_reduit: Mode d'énergie réduite déduit de l'évaluation de la demande
         """
-        debut_periode = energies[0].heure
-        production_solaire: bool = (energies[0].solaire > 0.0)
-        heure_creuse:bool = (energies[0].heures_creuses > 0.0)
-        mode_periode:ModeEnergie = ModeEnergie.Indefini
         self.periodes_energie.clear()
+        precedant:Energie = None
+        periode_energie:PeriodeEnergie = None
         for energie in energies:
             # Définir les périodes sur les changements planifiés
-            if (energie.solaire > 0.0) != production_solaire or (energie.heures_creuses > 0.0) != heure_creuse:
+            if precedant and energie.est_fusionable(precedant):
+                periode_energie.etendre(energie.heure, SecondesParQuartHeure)
+            else:
                 # Définir le mode d'énergie de la période
-                mode_periode = self.definir_mode_periode(heure_creuse, production_solaire, mode_normal, mode_reduit)
-                self.periodes_energie.append(PeriodeEnergie(debut_periode, energie.heure, mode_periode))
-                debut_periode = energie.heure
-                production_solaire = (energie.solaire > 0.0)
-                heure_creuse = (energie.heures_creuses > 0.0)
-        mode_periode = self.definir_mode_periode(heure_creuse, production_solaire, mode_normal, mode_reduit)
-        self.periodes_energie.append(PeriodeEnergie(debut_periode, energie.heure, mode_periode))
+                mode_periode = energie.definir_mode(mode_normal, mode_reduit)
+                periode_energie = PeriodeEnergie(energie.heure, energie.heure + SecondesParQuartHeure, mode_periode)
+                self.periodes_energie.append(periode_energie)
+            precedant = energie
         minuit = dt.now().replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=tz.tzlocal())
         bornes_utc:List[int] = []
         for plage in self.heures_creuses:
@@ -1341,52 +1391,16 @@ class Repartiteur(TacheFile):
         bornes_utc = sorted(bornes_utc)
         # Caler les periodes sur les plages d'heures creuses
         i = 0
-        for borne_utc in bornes_utc:
-            # Rechercher les bornes proches entre les périodes d'heures creuses et les périodes d'énergie
-            while (i < len(self.periodes_energie)
-                   and borne_utc // SecondesParQuartHeure != self.periodes_energie[i].debut // SecondesParQuartHeure):
-                i += 1
-            # Recaler la fin de la période adjacente précédente
-            if i > 0 and borne_utc // SecondesParQuartHeure == self.periodes_energie[i-1].fin // SecondesParQuartHeure:
-                self.periodes_energie[i-1].fin = borne_utc
-            # Recaler le début de la période
-            if (i < len(self.periodes_energie)
-                    and borne_utc // SecondesParQuartHeure == self.periodes_energie[i].debut // SecondesParQuartHeure):
-                self.periodes_energie[i].debut = borne_utc
-        # Recaler la fin de la dernière période
-        if (i < len(self.periodes_energie)
-                and borne_utc // SecondesParQuartHeure == self.periodes_energie[i].fin // SecondesParQuartHeure):
-            self.periodes_energie[i].fin = borne_utc
-
-    def definir_mode_periode(self, heure_creuse:bool, production_solaire:bool, mode_normal:ModeEnergie, mode_reduit:ModeEnergie) -> ModeEnergie:
-        """
-        Factorise la définition du mode d'énergie en fonction du contexte de la période
-
-        :param heure_creuse: la période est en heures creuses
-        :param production_solaire: la période est en production solaire
-        :param mode_normal: Mode normal de la planification
-        :param mode_reduit: Mode reduit de la planification
-        :return: le mode défini pour la période
-        """
-        mode_periode:ModeEnergie = ModeEnergie.Indefini
-        if not heure_creuse and not production_solaire:
-            mode_periode = mode_reduit
-        elif heure_creuse and not production_solaire:
-            match mode_normal:
-                case ModeEnergie.Minimal:
-                    mode_periode = mode_reduit
-                case ModeEnergie.HeureCreuseMajoritaire:
-                    mode_periode = mode_normal
-                case ModeEnergie.HeureCreuseEtSolaire:
-                    mode_periode = mode_normal
-                case ModeEnergie.SolaireMajoritaire:
-                    mode_periode = mode_reduit
-                case ModeEnergie.SolaireSeul:
-                    mode_periode = mode_reduit
-        elif production_solaire:
-            mode_periode = mode_normal
-        return mode_periode
-
+        j = 0
+        while i < len(self.periodes_energie) and j < len(bornes_utc):
+            precedance = self.periodes_energie[i].aligner(bornes_utc[j], SecondesParQuartHeure)
+            if precedance > 0:
+                i+=1
+            elif precedance < 0:
+                j+=1
+            else:
+                i+=1
+                j+=1
 
 class SuiviPuissance(TacheFile):
     """
