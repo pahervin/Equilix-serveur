@@ -837,7 +837,7 @@ class Equipement(TacheFile):
         pass
 
     @abstractmethod
-    def reduire_puissance(self, puissance_disponible:float) -> float:
+    def reduire_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
         pass
 
     @abstractmethod
@@ -871,7 +871,7 @@ class ConsommationDeFond(Equipement):
             if energie_estimee-energie.planifiee > tranche_energie:
                 energie.planifiee += tranche_energie
 
-    def reduire_puissance(self, puissance_disponible:float) -> float:
+    def reduire_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
         return 0.0
 
     def augmenter_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
@@ -887,7 +887,7 @@ class EquipementToutOuRien(Equipement):
     def __init__(self,nom:str):
         super().__init__(nom)
 
-    def reduire_puissance(self, puissance_disponible:float) -> float:
+    def reduire_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
         puissance_liberee:float = 0.0
         if puissance_disponible < 0.0 and self.en_fonctionnement:
             puissance_liberee = self.puissance_consommee
@@ -947,11 +947,11 @@ class EquipementAriston(EquipementToutOuRien):
                 energie.planifiee += tranche_energie
                 demande -= tranche_energie
 
-    def reduire_puissance(self, puissance_disponible:float) -> float:
-        puissance_liberee = super().reduire_puissance(puissance_disponible)
+    def reduire_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
+        puissance_liberee = super().reduire_puissance(puissance_disponible, mode_energie)
         try:
             self.semaphore.acquire()
-            if puissance_liberee > 0.0 and self.temperature_consigne >= self.temperature_jour:
+            if (puissance_liberee > 0.0 or mode_energie == ModeEnergie.Minimal) and self.temperature_consigne >= self.temperature_jour:
                 action = Equipement.Action('temperature_consigne',self.temperature_min)
                 self.queue.put(action)
             else:
@@ -1023,7 +1023,7 @@ class EquipementAriston(EquipementToutOuRien):
                     if temperature_min:
                         if temperature_min > self.temperature_min + PrecisionTemperatureChauffeEau:
                             self.temperature_jour -= 1.0
-                        elif temperature_min < self.temperature_max:
+                        elif temperature_min < self.temperature_min:
                             self.temperature_jour += 1.0
                         logger.info(f"Chauffe eau - temperature min moyenne : {temperature_min}°C -> consigne : {self.temperature_jour}°C")
                     # Limiter à 7 jours l'analyse de la demande
@@ -1203,7 +1203,7 @@ class Repartiteur(TacheFile):
         puissance_disponible = self.evaluer_disponibilite(puissance)
         # Reduire la puissance des équipements les moins prioritaires
         for equipement in sorted(self.equipements, key=attrgetter('priorite'), reverse=True):
-            puissance_disponible += equipement.reduire_puissance(puissance_disponible)
+            puissance_disponible += equipement.reduire_puissance(puissance_disponible, self.mode_courant)
         # Augmenter la puissance des équipements les plus prioritaires
         for equipement in self.equipements:
             puissance_disponible -= equipement.augmenter_puissance(puissance_disponible, self.mode_courant)
@@ -1225,10 +1225,10 @@ class Repartiteur(TacheFile):
         for index in range(DureePrevisionPassee, len(previsions)):
             irradiance_moyenne += previsions[index].irradiance
         irradiance_moyenne /= (len(previsions) - DureePrevisionPassee)
+        logger.info(f"Energie estimée sur {duree_prevision}h : {round(irradiance_moyenne * self.rendement_surface * duree_prevision)} Wh")
         # Mémoriser la prévision moyenne d'irradiance en début de journée
         if duree_prevision == HeuresParJour:
             self.irradiance_moyenne = irradiance_moyenne
-        logger.info(f"Energie estimée sur {duree_prevision}h : {round(self.irradiance_moyenne * self.rendement_surface * duree_prevision)} Wh")
 
         # Estimer la production au lancement, puis en journée
         if (previsions[DureePrevisionPassee].jour or self.mode_courant == ModeEnergie.Indefini) and irradiance_moyenne > self.irradiance_moyenne /2:
@@ -1239,8 +1239,10 @@ class Repartiteur(TacheFile):
                     puissance = prevision.irradiance * self.rendement_surface
                     if puissance > self.puissance_onduleur:
                         puissance = self.puissance_onduleur
+                    # Recaler les previsions début d'interval (elles sont calculées en fin d'interval)
+                    datation = (prevision.datation - SecondesParQuartHeure) % SecondesParJour
                     # Tronquer la date des prévisions, convertir la puissance en energie par période
-                    energie = Energie(prevision.datation % SecondesParJour, puissance / QuartHeureParHeure, 0.0, 0.0)
+                    energie = Energie(datation, puissance / QuartHeureParHeure, 0.0, 0.0)
                     energies[energie.heure] = energie
 
             tranche_heure_creuse = self.puissance_abonnement / QuartHeureParHeure
