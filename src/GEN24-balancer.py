@@ -956,25 +956,23 @@ class EquipementAriston(EquipementToutOuRien):
             periode = heure // SecondesParQuartHeure * SecondesParQuartHeure
             self.planifications[periode].ecart_consigne += ecart_temp
         # Etablir la planification en remontant le temps
-        vitesse_chauffe:float = floor(self.puissance_max / self.capacite / EnergieParDegreLitre / QuartHeureParHeure)
+        vitesse_chauffe:float = self.puissance_max / self.capacite / EnergieParDegreLitre / QuartHeureParHeure
         cumul_ecarts:float = 0.0
         demande:float = 0.0
         i = len(self.planifications)
         for retro_planif in reversed(list(self.planifications.values())):
             i -= 1
             cumul_ecarts += retro_planif.ecart_consigne
+            demande += -floor(retro_planif.ecart_consigne) * self.capacite * EnergieParDegreLitre
             # Rechercher la puissance nécessaire au chauffe-eau
             if retro_planif.energie_disponible > self.puissance_demarrage / QuartHeureParHeure and cumul_ecarts < -1.0:
                 # Regrouper les demandes d'énergie sur les périodes où l'énergie est suffisamment disponible
-                retro_planif.ecart_consigne = ceil(cumul_ecarts)
-                demande += -retro_planif.ecart_consigne * self.capacite * EnergieParDegreLitre
+                retro_planif.ecart_consigne = floor(cumul_ecarts)
                 # Planifier l'utilisation de l'energie disponible
                 energie_disponible = retro_planif.energie_disponible - energies[i].planifiee
                 if demande > energie_disponible:
                     energies[i].planifiee += energie_disponible
                     demande -= energie_disponible
-                    # Etaler la demande sur la période précedente
-                    cumul_ecarts += vitesse_chauffe
                 else:
                     energies[i].planifiee += demande
                     demande = 0.0
@@ -990,15 +988,12 @@ class EquipementAriston(EquipementToutOuRien):
                 i -= 1
                 # Planifier l'utilisation d'énergie en fin de journée
                 if retro_planif.energie_disponible > self.puissance_max / QuartHeureParHeure:
-                    retro_planif.ecart_consigne += ceil(cumul_ecarts)
-                    demande += -ceil(cumul_ecarts) * self.capacite * EnergieParDegreLitre
+                    retro_planif.ecart_consigne += floor(cumul_ecarts)
                     energie_disponible = retro_planif.energie_disponible - energies[i].planifiee
                     # Etaler l'utilisation de l'énergie disponible
                     if demande > energie_disponible:
                         energies[i].planifiee += energie_disponible
                         demande -= energie_disponible
-                        # Etaler la demande sur la période précedente
-                        cumul_ecarts = retro_planif.ecart_consigne + vitesse_chauffe / QuartHeureParHeure
                     else:
                         energies[i].planifiee += demande
                         break
@@ -1307,7 +1302,9 @@ class Repartiteur(TacheFile):
                 # Plafonner la puissance solaire avec la puissance de l'onduleur
                 puissance = prevision.irradiance * self.rendement_surface - self.consommation_onduleur
                 puissance *= self.rendement_onduleur
-                if puissance > self.puissance_onduleur:
+                if puissance < 0.0:
+                    puissance = 0.0
+                elif puissance > self.puissance_onduleur:
                     puissance = self.puissance_onduleur
                 # Recaler les previsions début d'interval (elles sont calculées en fin d'interval)
                 datation = (prevision.datation - SecondesParQuartHeure) % SecondesParJour
@@ -1576,7 +1573,6 @@ def lancer() -> None:
     stockage.creer_table_onduleur()
     stockage.creer_table_puissance()
     stockage.creer_table_chauffe_eau()
-    stockage.creer_table_ecart()
     stockage.start()
     repartiteur.lancer()
     suivi_puissance.start()
