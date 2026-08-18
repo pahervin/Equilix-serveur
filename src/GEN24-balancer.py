@@ -11,7 +11,7 @@ from dataclasses import dataclass, asdict
 from datetime import datetime as dt, timezone, timedelta
 from enum import Enum
 from logging.handlers import TimedRotatingFileHandler
-from math import floor, ceil
+from math import floor
 from operator import attrgetter
 from queue import Queue
 from threading import Thread, Semaphore, Event
@@ -105,8 +105,11 @@ class Prevision:
 class Cumuls:
     datation:int = 0
     produite:float = 0.0
-    consommee:float = 0.0
+    prelevee:float = 0.0
     injectee:float = 0.0
+
+    def __sub__(self, autre:Cumuls):
+        return Cumuls(self.datation, self.produite - autre.produite, self.prelevee - autre.prelevee, self.injectee - autre.injectee)
 
 @dataclass
 class Puissances:
@@ -198,12 +201,6 @@ class Configuration(Dict[str,Dict[str,str]]):
     def __init__(self):
         super().__init__()
         self.parser = None
-        # self.installation:Dict[str,Any] = {}
-        # self.onduleur:Dict[str,Any] = {}
-        # self.compteur:Dict[str,Any] = {}
-        # self.meteo:Dict[str,Any] = {}
-        # self.stockage:Dict[str,Any] = {}
-        # self.journal:Dict[str,Any] = {}
 
     def charger(self) -> None:
         self.parser = ConfigParser()
@@ -539,18 +536,17 @@ class Stockage(TacheFile):
         self.connexion.commit()
         self.semaphore.release()
 
-    def creer_table_onduleur(self) -> None:
-        # TODO Renommer la table en energie
+    def creer_table_energie(self) -> None:
         self.semaphore.acquire()
         curseur = self.connexion.cursor()
         curseur.execute('''
-                        CREATE TABLE IF NOT EXISTS onduleur
+                        CREATE TABLE IF NOT EXISTS energie
                         (
                             jour_annee INTEGER NOT NULL,
                             heure INTEGER NOT NULL,
-                            energie_produite REAL,
-                            energie_consommee REAL,
-                            energie_injectee REAL,
+                            produite REAL,
+                            prelevee REAL,
+                            injectee REAL,
                             PRIMARY KEY (jour_annee, heure)
                         )
                     ''')
@@ -645,15 +641,15 @@ class Stockage(TacheFile):
             # Stockage des données solaires
             curseur.execute(
                 '''
-                INSERT OR REPLACE INTO onduleur
-                VALUES (:jour_annee, :heure, :energie_produite, :energie_consommee, :energie_injectee)
+                INSERT OR REPLACE INTO energie
+                VALUES (:jour_annee, :heure, :produite, :prelevee, :injectee)
                 ''',
                 {
                     "jour_annee": dt.fromtimestamp(cumuls.datation, timezone.utc).timetuple().tm_yday,
                     "heure": cumuls.datation % SecondesParJour,
-                    "energie_produite": cumuls.produite,
-                    "energie_consommee": cumuls.consommee,
-                    "energie_injectee": cumuls.injectee
+                    "produite": cumuls.produite,
+                    "prelevee": cumuls.prelevee,
+                    "injectee": cumuls.injectee
                 }
             )
             self.connexion.commit()
@@ -759,6 +755,27 @@ class Stockage(TacheFile):
         self.semaphore.release()
         return profils
 
+    def obtenir_energies(self, datation:int) -> Cumuls:
+        self.semaphore.acquire()
+        cursor = self.connexion.cursor()
+        cursor.execute(
+            '''
+            SELECT
+                jour_annee*24*3600 + heure datation,
+                produite,
+                prelevee,
+                injectee
+            FROM energie
+            WHERE
+                jour_annee*24*3600 + heure = :datation
+            ''',
+            {
+                "datation" : datation
+            })
+        cumuls = cursor.fetchone()
+        self.semaphore.release()
+        return Cumuls(cumuls[0], cumuls[1], cumuls[2], cumuls[3])
+
 
 class Equipement(TacheFile):
 
@@ -775,7 +792,7 @@ class Equipement(TacheFile):
         self.priorite:int = 1
         self.marge_activation:float = 0.0
         self.demande_energie:float = 0.0
-        self.puissance_consommee:float = 0.0
+        self.puissance_utilisee:float = 0.0
         self.en_fonctionnement:bool = False
 
     @abstractmethod
@@ -846,7 +863,7 @@ class EquipementToutOuRien(Equipement):
     def reduire_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
         puissance_liberee:float = 0.0
         if puissance_disponible < 0.0 and self.en_fonctionnement:
-            puissance_liberee = self.puissance_consommee
+            puissance_liberee = self.puissance_utilisee
         return puissance_liberee
 
     def augmenter_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
@@ -1010,7 +1027,7 @@ class EquipementAriston(EquipementToutOuRien):
         puissance_liberee = super().reduire_puissance(puissance_disponible, mode_energie)
         try:
             self.semaphore.acquire()
-            if (puissance_liberee > 0.0 or mode_energie == ModeEnergie.Minimal) and self.temperature_consigne > self.temperature_jour:
+            if (puissance_liberee > 0.0 or mode_energie == ModeEnergie.Minimal) and self.temperature_consigne > self.temperature_min:
                 action = Equipement.Action('temperature_consigne',self.temperature_min)
                 self.queue.put(action)
             else:
@@ -1117,7 +1134,8 @@ class Repartiteur(TacheFile):
         self.periodes_energie:List[PeriodeEnergie] = [PeriodeEnergie(0,SecondesParJour, ModeEnergie.HeureCreuseEtSolaire)]
         self.mode_courant:ModeEnergie = ModeEnergie.Indefini
         self.semaphore = Semaphore()
-        self.puissance_consommee = 0.0
+        self.puissance_utilisee = 0.0
+        self.energies:List[Energie] = []
         self.puissances_instantanees:Dict[str,float] = {}
 
     def configurer(self, configuration:Dict[str,str]) -> None:
@@ -1216,9 +1234,9 @@ class Repartiteur(TacheFile):
                         # Planifier l'utilisation de l'énergie
                         previsions:List[Prevision] = copy.deepcopy(donnees)
                         if len(previsions) > DureePrevisionPassee:
-                            energies = self.estimer_production(previsions)
-                            if len(energies) > 0:
-                                self.planifier(energies)
+                            self.estimer_production(previsions)
+                            if len(self.energies) > 0:
+                                self.planifier()
             except Exception as e:
                 logger.error(f"Tache Répartiteur : {e}")
             finally:
@@ -1260,9 +1278,9 @@ class Repartiteur(TacheFile):
         # Déterminer la puissance consommée instantannée
         logger.debug(f"Repartir : {puissance}")
         self.puissances_instantanees = asdict(puissance)
-        self.puissance_consommee = 0.0
+        self.puissance_utilisee = 0.0
         for equipement in self.equipements:
-            self.puissance_consommee += equipement.puissance_consommee
+            self.puissance_utilisee += equipement.puissance_utilisee
             equipement.estimer_demande(puissance.datation)
         # Déterminer si la puissance consommée dépasse la puissance planifiée
         puissance_disponible = self.evaluer_disponibilite(puissance)
@@ -1272,7 +1290,7 @@ class Repartiteur(TacheFile):
         # Augmenter la puissance des équipements les plus prioritaires
         for equipement in self.equipements:
             puissance_disponible -= equipement.augmenter_puissance(puissance_disponible, self.mode_courant)
-            self.puissances_instantanees[equipement.nom] = equipement.puissance_consommee
+            self.puissances_instantanees[equipement.nom] = equipement.puissance_utilisee
 
     def estimer_production(self, previsions:List[Prevision]) -> List[Energie]:
         """
@@ -1329,9 +1347,9 @@ class Repartiteur(TacheFile):
                 else:
                     # Ajouter les plages d'heure creuse hors période solaire
                     energies[horaire_utc] = Energie(horaire_utc, 0.0, tranche_heure_creuse, 0.0)
-        return sorted(list(energies.values()), key=attrgetter('heure'))
+        self.energies = sorted(list(energies.values()), key=attrgetter('heure'))
 
-    def planifier(self, energies:List[Energie]) -> None:
+    def planifier(self) -> None:
         """
         Planifie l'alimentation des équipements pilotés en fonction de la demande des équipements, de la prévision de production et des heures creuses
 
@@ -1339,50 +1357,48 @@ class Repartiteur(TacheFile):
         Combine l'utilisation de la production solaire avec le réseau en cas d'ensoleillement insuffisant
         Privilégie l'utilisation du réseau en heures creuses
 
-        :param energies: prévision de la production solaire par 1/4 heure
         """
         # Simuler l'utilisation de l'énergie par les equipements
         energie_demandee:float = 0.0
         for equipement in self.equipements:
-            equipement.reserver_energie(energies, True)
+            equipement.reserver_energie(self.energies, True)
             energie_demandee += equipement.demande_energie
-        energie_planifiee:float = sum(energie.planifiee for energie in energies)
+        energie_planifiee:float = sum(energie.planifiee for energie in self.energies)
         # Vérifier si la demande est couverte par la production estimée
         if energie_demandee <= energie_planifiee:
             # Planifier la consommation de l'énergie uniquement sur la production solaire
-            self.planifier_periodes(energies, ModeEnergie.SolaireSeul, ModeEnergie.Minimal)
+            self.planifier_periodes(ModeEnergie.SolaireSeul, ModeEnergie.Minimal)
         # Vérifier que la demande est couverte par la production majorée
         elif energie_planifiee * 2 >  energie_demandee:
             # PLanifier la consommation de l'énergie sur production solaire avec débordement sur l'abonnement
-            self.planifier_periodes(energies, ModeEnergie.SolaireMajoritaire, ModeEnergie.Minimal)
+            self.planifier_periodes(ModeEnergie.SolaireMajoritaire, ModeEnergie.Minimal)
         else:
             # Re-simuler l'utilisation de l'énergie par les équipements
-            for energie in energies:
+            for energie in self.energies:
                 energie.planifiee = 0.0
             for equipement in self.equipements:
-                equipement.reserver_energie(energies, False)
+                equipement.reserver_energie(self.energies, False)
             # Vérifier que la demande est couverte avec l'apport des heures creuses
-            energie_planifiee = sum(energie.planifiee for energie in energies)
+            energie_planifiee = sum(energie.planifiee for energie in self.energies)
             if energie_planifiee > energie_demandee:
                 # Planifier la consommation d'énergie uniquement en solaire et en heures creuses
-                self.planifier_periodes(energies, ModeEnergie.HeureCreuseEtSolaire, ModeEnergie.Minimal)
+                self.planifier_periodes(ModeEnergie.HeureCreuseEtSolaire, ModeEnergie.Minimal)
             else:
                 # PLanifier la consommation de l'énergie majoritairement en solaire et heures creuses
-                self.planifier_periodes(energies, ModeEnergie.HeureCreuseEtSolaire, ModeEnergie.HeureCreuseMajoritaire)
+                self.planifier_periodes(ModeEnergie.HeureCreuseEtSolaire, ModeEnergie.HeureCreuseMajoritaire)
         logger.debug(f"Periodes energie : {self.periodes_energie}")
 
 
-    def planifier_periodes(self, energies:List[Energie], mode_normal:ModeEnergie, mode_reduit:ModeEnergie) -> None:
+    def planifier_periodes(self, mode_normal: ModeEnergie, mode_reduit: ModeEnergie) -> None:
         """
         Définit les périodes de la planification en fonction des modes définis par l'évaluation de la demande
-        :param energies: Liste des énergies évaluées d'après les prévisions d'irradiance et de l'évaluation de la demande
         :param mode_normal: Mode d'énergie normal déduit de l'évaluation de la demande
         :param mode_reduit: Mode d'énergie réduite déduit de l'évaluation de la demande
         """
         self.periodes_energie.clear()
         precedant:Energie = None
         periode_energie:PeriodeEnergie = None
-        for energie in energies:
+        for energie in self.energies:
             # Définir les périodes sur les changements planifiés
             if precedant and energie.est_fusionable(precedant):
                 periode_energie.etendre(energie.heure, SecondesParQuartHeure)
@@ -1417,6 +1433,16 @@ class Repartiteur(TacheFile):
             else:
                 i+=1
                 j+=1
+
+    def lire_energies_estimees(self) -> Dict[int, float]:
+        return {energie.heure: energie.solaire for energie in self.energies}
+
+    def lire_puissances_planifiees(self) -> Dict[int, float]:
+        return {energie.heure: energie.planifiee for energie in self.energies}
+
+    def lire_energies_planifiees(self) -> Dict[int, float]:
+        return {energie.heure: energie.planifiee for energie in self.energies}
+
 
 class SuiviPuissance(TacheFile):
     """
@@ -1501,7 +1527,7 @@ class SuiviEnergie(TacheFile):
                             logger.debug(f"{__class__.__name__} - {releve}")
                             if releve.datation == self.cumul.datation:
                                 # Compléter les cumuls avec le compteur
-                                self.cumul.consommee = releve.cumul_consomme
+                                self.cumul.prelevee = releve.cumul_consomme
                                 self.cumul.injectee = releve.cumul_injecte
                                 self.complet = True
                             else:
@@ -1523,10 +1549,19 @@ class SuiviEnergie(TacheFile):
                         # Diffuser les cumuls d'énergie
                         for client in self.clients:
                             client.queue.put(self.cumul)
+                        # Mémoriser de décompte d'énergie en début de journée
+                        if self.cumul.datation % SecondesParJour == 0:
+                            self.cumul_0h = self.cumul
                     self.semaphore.release()
             except Exception as e:
                 logger.error(f"Tache de suivi de l'énergie : {e}")
         logger.info("Tache énergie arrêtée")
+
+    def lire_energie_jour(self) -> Dict[str, float]:
+        self.semaphore.acquire()
+        energie = self.cumul - self.cumul_0h
+        self.semaphore.release()
+        return asdict(energie)
 
 """
 Construit, configure, lance et arrête l'application de supervision de l'installation photovoltaïque.
@@ -1549,9 +1584,11 @@ rest = FastAPI(root_path='/suivi_solaire')
 
 def lancer() -> None:
     """
+    Etablit les relations entre les tâches de l'application.
     Configure puis lance les tâches dans l'ordre de leurs dépendances.
     """
     logger.info("Démarrage de l'application solaire avec TCP/SunSpec...")
+    minuit = dt.now().replace(hour=0, minute=0, second=0, microsecond=0)
     onduleur.configurer(configuration["onduleur"])
     compteur.configurer(configuration["compteur"])
     suivi_meteo.configurer(configuration["meteo"])
@@ -1570,9 +1607,11 @@ def lancer() -> None:
     repartiteur.ajouter_equipements(configuration,[stockage])
     stockage.charger_sauvegarde()
     stockage.creer_table_meteo()
-    stockage.creer_table_onduleur()
+    stockage.creer_table_energie()
     stockage.creer_table_puissance()
     stockage.creer_table_chauffe_eau()
+    cumul_0h = stockage.obtenir_energies(minuit.timetuple().tm_yday * SecondesParJour)
+    suivi_energie.cumul_0h = cumul_0h
     stockage.start()
     repartiteur.lancer()
     suivi_puissance.start()
@@ -1622,6 +1661,18 @@ def lire_puissances_installees() -> Dict[str, float]:
 @rest.get("/puissance/instantanee/toutes")
 def lire_puissances_instantanees() -> Dict[str, float]:
     return repartiteur.puissances_instantanees
+
+@rest.get("/energie/estimee/toutes")
+def lire_energies_estimees() -> Dict[int, float]:
+    return repartiteur.lire_energies_estimees()
+
+@rest.get("/energie/planifiee/toutes")
+def lire_energies_planifiees() -> Dict[int, float]:
+    return repartiteur.lire_energies_planifiees()
+
+@rest.get("/energie/instantanee/toutes")
+def lire_energies_jour() -> Dict[str, float]:
+    return suivi_energie.lire_energie_jour()
 
 if __name__ == "__main__":
     # Définir le répertoire de travail
