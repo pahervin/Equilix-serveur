@@ -1,0 +1,18 @@
+[Unit]
+Description=Superviseur Equilix
+After=network.target
+
+[Service]
+Type=idle
+Restart=always
+RestartSec=3
+User=paul-h
+Group=paul-h
+WorkingDirectory=/opt/equilix/serveur
+ExecStart=/opt/equilix/venv/bin/python /opt/equilix/serveur/equilix-serveur.py
+Environment=PATH=/opt/equilix/venv/bin
+ExecStop=/usr/bin/kill -s SIGINT $MAINPID
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
