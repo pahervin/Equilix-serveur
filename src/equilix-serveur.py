@@ -481,12 +481,12 @@ class SuiviMeteo(SuiviPeriodique):
                     self.previsions = previsions
                     for client in self.clients:
                         client.queue.put(previsions)
-                echeance += self.periode
-                logger.debug(
-                    f"Previsions - prochaine échéance: {dt.fromtimestamp(echeance).strftime('%Y-%m-%d %H:%M:%S')}")
             except Exception as e:
                 logger.error(f"Tache meteo : {e}")
             finally:
+                echeance += self.periode
+                logger.debug(
+                    f"Previsions - prochaine échéance: {dt.fromtimestamp(echeance).strftime('%Y-%m-%d %H:%M:%S')}")
                 delai = echeance - maintenant
                 self.arret.wait(delai)
         logger.info("Tache météo arrêtée")
@@ -723,7 +723,7 @@ class Stockage(TacheFile):
                     )
 
             self.connexion.commit()
-            logger.debug("Données météo stockées en mémoire (GMT+0).")
+            logger.debug("Données météo stockées en BdD (GMT+0).")
         except Exception as e:
             logger.error(f"Erreur stockage meteo : {e}")
 
@@ -972,12 +972,13 @@ class EquipementAriston(EquipementToutOuRien):
         Récupere le profil moyen d'utisation de l'eau chaude.
         :return: le cumul de demande d'énergie en écart de température
         """
+        logger.debug(f"Ariston - Chargement du profil de température")
         vitesse_chauffe:float = self.puissance_max * self.periode_suivi / self.capacite / EnergieParDegreLitre / SecondesParHeure
         self.profil_temperature = self.stockage.obtenir_profil_eau_chaude(vitesse_chauffe)
         cumul_ecarts:float = 0.0
         for heure, ecart_temp in self.profil_temperature:
             cumul_ecarts += ecart_temp
-        self.demande_energie = cumul_ecarts * self.puissance_max * EnergieParDegreLitre
+        self.demande_energie = -cumul_ecarts * self.puissance_max * EnergieParDegreLitre
         return cumul_ecarts
 
     def estimer_demande(self, datation:int) -> float:
@@ -1017,6 +1018,7 @@ class EquipementAriston(EquipementToutOuRien):
         :param energies: Energie estimée par quart d'heure
         :param solaire_pur: True : réserver uniquement l'énergie solaire
         """
+        logger.debug(f"Ariston - {__class__.__name__} : Planification de l'énergie")
         self.semaphore.acquire()
         self.planifications.clear()
         # Définir l'énergie disponible par période
@@ -1071,6 +1073,7 @@ class EquipementAriston(EquipementToutOuRien):
                     else:
                         energies[i].planifiee += demande
                         break
+        logger.debug(f"Ariston - planification eau-chaude disponible : {self.planifications}")
         self.semaphore.release()
 
     def reduire_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
@@ -1271,7 +1274,7 @@ class Repartiteur(TacheFile):
                 case "equipements":
                     self.liste_equipements = valeur
         self.rendement_surface = self.nb_panneaux * self.surface_panneau * self.rendement_panneau
-        self.heures_creuses_rentables:bool = (self.tarif_rachat / self.tarif_heures_creuses) < self.seuil_solaire_seul
+        self.heures_creuses_rentables:bool = (self.tarif_rachat / self.tarif_heures_creuses) > self.seuil_solaire_seul
 
     def ajouter_onduleur(self, configuration:Dict[str,str]) -> None:
         for cle in ["puissance","rendement","consommation"]:
@@ -1476,13 +1479,14 @@ class Repartiteur(TacheFile):
         """
         energie_planifiee: float = 0.0
         energie_demandee:float = sum(equipement.demande_energie for equipement in self.equipements)
+        logger.debug(f"Répartiteur - énergie demandée : {energie_demandee} Wh")
         if self.heures_creuses_rentables:
             # Simuler l'utilisation de l'énergie solaire par les equipements
             for equipement in self.equipements:
                 equipement.reserver_energie(self.energies, True)
             energie_planifiee = sum(energie.planifiee for energie in self.energies)
         # Vérifier si la demande est couverte par la production estimée
-        if energie_demandee <= energie_planifiee:
+        if energie_demandee < energie_planifiee:
             # Planifier la consommation de l'énergie uniquement sur la production solaire
             self.planifier_periodes(ModeEnergie.SolaireSeul, ModeEnergie.Minimal)
         # Vérifier que la demande est couverte par la production majorée

@@ -1,16 +1,18 @@
-Application de pilotage des équipements consommant l'énergie produite par une installation photovoltaïque.
+Equilix est une application de pilotage des équipements consommant l'énergie produite par une installation photovoltaïque.
 
 * Estime la production photovoltaïque d'après les prévisions météo
 * Surveille la production photovoltaïque réelle
 * Surveille la consommation puisée sur le réseau
-* Surveille l'énergie injectée sur le réseau
+* Surveille l'énergie photovoltaïque injectée sur le réseau
 * Limite la puissance consommée sur le réseau (délestage)
 * Prend en compte les plages de tarification en heures creuses
+* Prend en les tarifs heures peines, heures creuses et rachat
 * Planifie la consommation d'énergie en fonction de l'estimation de production solaire et de la demande des équipements
-* Pilote les équipements sur la base de la planificattion et de la production réelle
+* Pilote les équipements sur la base de la planification et de la production réelle
 * Optimise l'utilisation de l'énergie du réseau en cas de production solaire insuffisante
 * Prend en compte la consommation réelle de l'installation
 * Enregistre le fonctionnement en base de données
+* Fournit une API REST pour un tableau de bord
 
 L'application supervise une installation constituée :
 * d'un abonnement au réseau électrique (puissance souscrite)
@@ -23,6 +25,6 @@ Les autres équipements électriques de l'installation ne sont pas piloté.
 La puissance totale qu'ils consomment est mesurée et prise en compte par la supervision.
 
 **Note :** Le délestage n'intervient que sur les équipements pilotés. 
-Si, malgré les délestages, l'installation consomme plus que l'abonnement, le réseau interrompre la fourniture d'électricité.
+Si, malgré les délestages, l'installation consomme plus que l'abonnement, le fournisseur de l'abonnement au réseau peut interrompre la fourniture d'électricité.
 
 Le fonctionnement est entièrement paramétré.
