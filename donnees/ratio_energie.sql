@@ -36,7 +36,10 @@ INSERT OR REPLACE INTO ecart
 UPDATE ecart
 SET ratio_energie = (
 	SELECT
-		prev.irradiance*20*1.132*1.762*0.225/ecart.energie_produite/4 ratio
+		CASE 
+			WHEN prev.irradiance*20*1.132*1.762*0.225 > 6000.0 THEN 6000.0/ecart.energie_produite/4
+			ELSE prev.irradiance*20*1.132*1.762*0.225/ecart.energie_produite/4
+		END AS ratio
 	FROM meteo prev
 	WHERE
 		ecart.jour_annee*24*3600+ecart.heure = prev.jour_annee*24*3600+prev.heure
@@ -57,35 +60,41 @@ FROM ecart
 WHERE
 	energie_produite>0.0;
 
-SELECT
-	prev.jour_annee,
-	prev.heure,
-	ecart_a.ratio_energie/ecart_p.ratio_energie ratio_couvert
-FROM meteo prev
-INNER JOIN (
+WITH 
+energie AS (
 	SELECT
-		prev.jour_annee,
-		prev.heure,
-		min(abs(ante.irradiance-prev.irradiance)) diff_irr
-	FROM meteo prev
-	INNER JOIN meteo ante ON
-		ante.jour_annee = prev.jour_annee
-		AND ante.heure =  prev.heure
-		AND prev.jour_annee >=  139 --(SELECT strftime('%j', 'now'))
--- 		AND prev.heure >= (SELECT strftime('%H')*3600, 'now'))
-		AND ante.jour_annee < prev.jour_annee
-	GROUP BY
-		prev.jour_annee,
-		prev.heure
-) meteo_diff ON
-	meteo_diff.jour_annee = prev.jour_annee
-	AND meteo_diff.heure = prev.heure
-INNER JOIN meteo ante ON
-	abs(ante.irradiance-prev.irradiance) = meteo_diff.diff_irr
-INNER JOIN ecart ecart_p ON
-	ecart_p.jour_annee = prev.jour_annee
-	AND ecart_p.heure = prev.heure
-INNER JOIN ecart ecart_a ON
-	ecart_a.jour_annee = ante.jour_annee
-	AND ecart_a.heure = ante.heure
-	
+		row_number() OVER (ORDER BY meteo.jour_annee*24*3600 + meteo.heure) rang,
+		meteo.jour_annee*24*3600 + meteo.heure datation,
+		meteo.heure,
+		CASE 
+			WHEN meteo.irradiance*20*1.132*1.762*0.225 > 6000.0 THEN 6000.0
+			ELSE meteo.irradiance*20*1.132*1.762*0.225
+		END AS estimee,
+		onduleur.energie_produite produite,
+		onduleur.energie_consommee consommee,
+		onduleur.energie_injectee injectee
+	FROM meteo
+	INNER JOIN onduleur ON
+		meteo.jour_annee = onduleur.jour_annee
+		AND meteo.heure = onduleur.heure
+	WHERE
+		meteo.jour_annee BETWEEN strftime('%j', 'now', '-7 days') and strftime('%j', 'now')
+	)
+SELECT
+	p1.datation,
+	p1.heure/3600.0,
+	p2.estimee,
+	(p2.produite-p1.produite)*3600/(p2.datation-p1.datation) produite,
+	p2.estimee - (p2.produite-p1.produite)*3600/(p2.datation-p1.datation),
+	(p2.produite-p1.produite)*3600/(p2.datation-p1.datation)/(p2.estimee-350) rendement
+-- 	avg((p2.produite-p1.produite)*3600/(p2.datation-p1.datation)/(p2.estimee-350)) rendement
+FROM energie p1
+INNER JOIN energie p2 ON
+	p2.rang = p1.rang + 1
+-- GROUP BY
+-- 	p1.heure
+;
+
+SELECT
+	strftime('%j', 'now', '-7 days')
+;

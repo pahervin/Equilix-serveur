@@ -9,3 +9,16 @@ FROM onduleur wh0
 INNER JOIN onduleur wh1
 	ON wh1.heure = wh0.heure + 3600 AND wh1.jour_annee = wh0.jour_annee
 ;
+
+SELECT
+	jour_annee,
+	heure,
+	energie_produite,
+	energie_consommee,
+	energie_injectee
+FROM onduleur
+WHERE
+	heure = 0
+	and jour_annee = 228
+;
+
