@@ -2,7 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/.idea/suivi-solaire.iml" filepath="$PROJECT_DIR$/.idea/suivi-solaire.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/equilix-serveur.iml" filepath="$PROJECT_DIR$/.idea/equilix-serveur.iml" />
     </modules>
   </component>
 </project>
