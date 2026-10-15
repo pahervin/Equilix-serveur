@@ -141,15 +141,9 @@ class Energie:
             mode_periode = mode_reduit
         elif self.heures_creuses > 0.0 and self.solaire == 0.0:
             match mode_normal:
-                case ModeEnergie.Minimal:
-                    mode_periode = mode_reduit
-                case ModeEnergie.HeureCreuseMajoritaire:
-                    mode_periode = mode_normal
                 case ModeEnergie.HeureCreuseEtSolaire:
                     mode_periode = ModeEnergie.HeureCreuseMajoritaire
-                case ModeEnergie.SolaireMajoritaire:
-                    mode_periode = mode_reduit
-                case ModeEnergie.SolaireSeul:
+                case _:
                     mode_periode = mode_reduit
         elif self.heures_creuses == 0.0 and self.solaire > 0.0:
             match mode_normal:
@@ -863,11 +857,7 @@ class ConsommationDeFond(Equipement):
     def reserver_energie(self, energies: List[Energie], solaire_pur:bool) -> None:
         tranche_energie = self.puissance_max / QuartHeureParHeure
         for energie in energies:
-            energie_estimee:float = energie.solaire
-            if not solaire_pur:
-                energie_estimee += energie.heures_creuses
-            if energie_estimee-energie.planifiee > tranche_energie:
-                energie.planifiee += tranche_energie
+            energie.planifiee += tranche_energie
 
     def reduire_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
         return 0.0
@@ -964,7 +954,7 @@ class EquipementAriston(EquipementToutOuRien):
         self.marge_activation:float = float(configuration["marge_activation"])
         self.periode_analyse = int(configuration["periode_analyse"])
         self.priorite = int(configuration["priorite"])
-        self.puissance_demarrage = self.puissance_max * (1 + self.puissance_demarrage / 100.0)
+        self.puissance_demarrage = self.puissance_max * (1 + self.marge_activation / 100.0)
         self.equipt = ariston.hello(self.username,self.password,self.gateway,language_tag='fr-FR')
 
     def charger_profil_temperature(self) -> float:
@@ -978,7 +968,7 @@ class EquipementAriston(EquipementToutOuRien):
         cumul_ecarts:float = 0.0
         for heure, ecart_temp in self.profil_temperature:
             cumul_ecarts += ecart_temp
-        self.demande_energie = -cumul_ecarts * self.puissance_max * EnergieParDegreLitre
+        self.demande_energie = -cumul_ecarts * self.puissance_max * EnergieParDegreLitre * self.capacite / SecondesParHeure
         return cumul_ecarts
 
     def estimer_demande(self, datation:int) -> float:
@@ -1508,6 +1498,7 @@ class Repartiteur(TacheFile):
                 # PLanifier la consommation de l'énergie majoritairement en solaire et heures creuses
                 self.planifier_periodes(ModeEnergie.HeureCreuseEtSolaire, ModeEnergie.HeureCreuseMajoritaire)
         logger.debug(f"Periodes energie : {self.periodes_energie}")
+        logger.info(f"Energie - demandée : {round(energie_demandee)} Wh, planifiée : {round(energie_planifiee)} Wh")
 
 
     def planifier_periodes(self, mode_normal: ModeEnergie, mode_reduit: ModeEnergie) -> None:
@@ -1681,6 +1672,7 @@ class SuiviEnergie(TacheFile):
     def lire_energie_jour(self) -> Dict[str, float]:
         self.semaphore.acquire()
         energie = self.cumul - self.cumul_0h
+        logger.debug(f"Suivi energie - instantanée : {energie}")
         self.semaphore.release()
         return asdict(energie)
 
@@ -1733,6 +1725,7 @@ def lancer() -> None:
     stockage.creer_table_chauffe_eau()
     cumul_0h = stockage.obtenir_energies(minuit.timetuple().tm_yday * SecondesParJour)
     suivi_energie.cumul_0h = cumul_0h
+    suivi_energie.cumul = cumul_0h
     stockage.start()
     repartiteur.lancer()
     suivi_puissance.start()
@@ -1790,6 +1783,10 @@ def lire_energies_estimees() -> Dict[int, float]:
 @rest.get("/energie/planifiee/toutes")
 def lire_energies_planifiees() -> Dict[int, float]:
     return repartiteur.lire_energies_planifiees()
+
+# @rest.get("/energie/produite/dernieres")
+# def lire_energies_planifiees() -> Dict[int, float]:
+#     return repartiteur.lire_dernieres_energies_produites()
 
 @rest.get("/energie/instantanee/toutes")
 def lire_energies_jour() -> Dict[str, float]:
