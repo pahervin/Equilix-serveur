@@ -1619,8 +1619,10 @@ class SuiviEnergie(TacheFile):
         super().__init__(2)
         self.periode_suivi = 0
         self.semaphore = Semaphore()
+        self.cumul_h0 = Cumuls()
         self.cumul = Cumuls()
         self.complet:bool = False
+        self.derniers_cumuls:List[Cumuls] = []
 
     def run(self) -> None:
         """
@@ -1661,6 +1663,10 @@ class SuiviEnergie(TacheFile):
                         # Diffuser les cumuls d'énergie
                         for client in self.clients:
                             client.queue.put(self.cumul)
+                        # Mémoriser les derniers cumuls
+                        self.derniers_cumuls.append(self.cumul)
+                        while len(self.derniers_cumuls) > DureePrevisionPassee+1:
+                            self.derniers_cumuls.pop(0)
                         # Mémoriser de décompte d'énergie en début de journée
                         if self.cumul.datation % SecondesParJour == 0:
                             self.cumul_0h = self.cumul
@@ -1675,6 +1681,20 @@ class SuiviEnergie(TacheFile):
         logger.debug(f"Suivi energie - instantanée : {energie}")
         self.semaphore.release()
         return asdict(energie)
+
+    def lire_dernieres_energies(self) -> List[Cumuls]:
+        self.semaphore.acquire()
+        cumuls_0 = None
+        energies:List[Cumuls] = []
+        for cumuls in self.derniers_cumuls:
+            if cumuls_0 is None:
+                cumuls_0 = cumuls
+            else:
+                energies.append(cumuls-cumuls_0)
+                cumuls_0 = cumuls
+        self.semaphore.release()
+        return energies
+
 
 """
 Construit, configure, lance et arrête l'application de supervision de l'installation photovoltaïque.
@@ -1784,9 +1804,9 @@ def lire_energies_estimees() -> Dict[int, float]:
 def lire_energies_planifiees() -> Dict[int, float]:
     return repartiteur.lire_energies_planifiees()
 
-# @rest.get("/energie/produite/dernieres")
-# def lire_energies_planifiees() -> Dict[int, float]:
-#     return repartiteur.lire_dernieres_energies_produites()
+@rest.get("/energie/dernieres")
+def lire_energies_planifiees() -> List[Cumuls]:
+    return suivi_energie.lire_dernieres_energies()
 
 @rest.get("/energie/instantanee/toutes")
 def lire_energies_jour() -> Dict[str, float]:
