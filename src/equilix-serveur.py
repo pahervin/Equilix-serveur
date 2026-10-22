@@ -205,7 +205,7 @@ class Configuration(Dict[str,Dict[str,str]]):
 
     def charger(self) -> None:
         self.parser = ConfigParser()
-        self.parser.read(Configuration.fichier_config)
+        self.parser.read(Configuration.fichier_config,encoding='utf-8')
         for section in self.parser.sections():
             self[section] = dict(self.parser.items(section))
 
@@ -215,22 +215,27 @@ class SuiviCompteur(SuiviPeriodique):
 
     def __init__(self):
         super().__init__()
+        self.nom:str = ""
         self.adresse_ip:str = "127.0.0.1"
         self.port:int = 502
         self.modbus_id:int = 1
+        self.puissance_max:float = 0.0
         self.semaphore = Semaphore()
         self.client_sunspec:SunSpecModbusClientDeviceTCP = None
         self.compteur = None
         self.releve:ReleveCompteur = ReleveCompteur()
+        self.etat:Dict[str,str] = {}
 
     def configurer(self, configuration:Dict[str,str]) -> None:
         logger.debug("Configuration du compteur")
-        for cle in ["adresse_ip","port_ip","modbus_id","periode_suivi"]:
+        for cle in ["nom","adresse_ip","port_ip","modbus_id","puissance","periode_suivi"]:
             if not cle in configuration:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
+        self.nom = configuration["nom"]
         self.adresse_ip = configuration["adresse_ip"]
         self.port = int(configuration["port_ip"])
         self.modbus_id = int(configuration["modbus_id"])
+        self.puissance_max = float(configuration["puissance"])
         self.periode = int(configuration["periode_suivi"])
         self.client_sunspec = SunSpecModbusClientDeviceTCP(self.modbus_id, self.adresse_ip, self.port)
         self.semaphore.acquire()
@@ -275,45 +280,70 @@ class SuiviCompteur(SuiviPeriodique):
                 self.semaphore.release()
         logger.info("Tache compteur arrêtée")
 
+    def lire_puissance_installee(self) -> Dict[str, float]:
+        return {self.nom: self.puissance_max, "Injection": self.puissance_max}
+
+    def lire_puissance_instantanee(self) -> Dict[str, float]:
+        if self.releve.puissance > 0:
+            return {self.nom: self.releve.puissance, "Injection": 0.0}
+        else:
+            return {self.nom: 0.0, "Injection": -self.releve.puissance}
+
+    def lire_etat(self) -> Dict[str,str]:
+        puissance = self.releve.puissance
+        if puissance >= 0:
+            self.etat["Puissance prélevée"]=f"{round(puissance)} W"
+            self.etat["Puissance injectée"]="0 W"
+        else:
+            self.etat["Puissance prélevée"]="0 W"
+            self.etat["Puissance injectée"]=f"{-round(puissance)} W"
+        return self.etat
+
 class SuiviOnduleur(SuiviPeriodique):
     """Onduleur pilotable via ModBus en TCP"""
 
     def __init__(self):
         super().__init__()
+        self.nom:str = " "
         self.adresse_ip:str = "127.0.0.1"
         self.port:int = 502
         self.modbus_id:int = 1
+        self.puissance_max:float = 0.0
         self.semaphore = Semaphore()
         self.client_sunspec:SunSpecModbusClientDeviceTCP = None
         self.capacite = None
         self.configuration = None
-        self.etat = None
+        self.status = None
         self.controles = None
         self.onduleur = None
         self.regulateur = None
         self.releve:ReleveOnduleur = ReleveOnduleur()
+        self.etat:Dict[str,str] = {}
 
     def configurer(self, configuration:Dict[str,str]) -> None:
         logger.debug("Configuration de l'onduleur")
-        for cle in ["adresse_ip","port_ip","modbus_id","periode_suivi"]:
+        for cle in ["nom","adresse_ip","port_ip","modbus_id","puissance","periode_suivi"]:
             if not cle in configuration:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
+        self.nom = configuration["nom"]
         self.adresse_ip = configuration["adresse_ip"]
         self.port = int(configuration["port_ip"])
         self.modbus_id = int(configuration["modbus_id"])
+        self.puissance_max = float(configuration["puissance"])
         self.periode = int(configuration["periode_suivi"])
+        self.etat = {"Puissance installée":f"{self.puissance_max} W"}
         self.client_sunspec = SunSpecModbusClientDeviceTCP(self.modbus_id, self.adresse_ip, self.port)
         self.semaphore.acquire()
         self.client_sunspec.scan()
         self.capacite = self.client_sunspec.nameplate[0]
         self.configuration = self.client_sunspec.settings[0]
-        self.etat = self.client_sunspec.status[0]
+        self.status = self.client_sunspec.status[0]
         self.controles = self.client_sunspec.controls[0]
         self.onduleur = self.client_sunspec.inverter_single_phase_float[0]
         self.regulateur = self.client_sunspec.mppt[0]
         self.capacite.read()
         self.configuration.read()
-        self.etat.read()
+        self.status.read()
         self.controles.read()
         self.semaphore.release()
         logger.info(f"Onduleur configuré")
@@ -353,6 +383,16 @@ class SuiviOnduleur(SuiviPeriodique):
                 self.semaphore.release()
         logger.info("Tache onduleur arrêtée")
 
+    def lire_puissance_installee(self) -> Dict[str,float]:
+        return {self.nom: self.puissance_max}
+
+    def lire_puissance_instantanee(self) -> Dict[str,float]:
+        return {self.nom: self.releve.puissance}
+
+    def lire_etat(self) -> Dict[str,str]:
+        self.etat["Puissance produite"] = f"{round(self.releve.puissance)} W"
+        return self.etat
+
 
 class SuiviMeteo(SuiviPeriodique):
     """
@@ -368,6 +408,7 @@ class SuiviMeteo(SuiviPeriodique):
      """
     def __init__(self):
         super().__init__(SecondesParHeure)
+        self.nom:str = ""
         self.url = ""
         self.duree_calcul = 0
         self.latitude = 0.0
@@ -379,19 +420,17 @@ class SuiviMeteo(SuiviPeriodique):
         retry_session = retry(cache_session, retries=0, backoff_factor=0.2)
         self.openmeteo = openmeteo_requests.Client(session=retry_session)
         self.previsions:List[Prevision] = []
+        self.etat:Dict[str,str] = {}
 
     def configurer(self, configuration:Dict[str,str]) -> None:
         logger.info("Configuration du suivi météo")
-        for cle in ["url","duree_calcul"]:
+        for cle in ["nom","url","duree_calcul"]:
             if not cle in configuration:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        for entree,valeur in configuration.items():
-            match entree:
-                case "url":
-                    self.url = valeur
-                case "duree_calcul":
-                    # Temps de calcul de prévisions météo sur OpenMeteo
-                    self.duree_calcul = int(valeur)
+        self.nom = configuration["nom"]
+        self.url = configuration["url"]
+        # Temps de calcul de prévisions météo sur OpenMeteo
+        self.duree_calcul = int(configuration["duree_calcul"])
 
     def definir_installation(self, configuration:Dict[str,str]) -> None:
         """
@@ -485,6 +524,13 @@ class SuiviMeteo(SuiviPeriodique):
                 self.arret.wait(delai)
         logger.info("Tache météo arrêtée")
 
+    def lire_etat(self, datation:int) -> Dict[str, str]:
+        for prevision in self.previsions:
+            if prevision.datation//SecondesParQuartHeure == datation//SecondesParQuartHeure:
+                self.etat["Température"] = f"{round(prevision.temperature)} °C"
+                self.etat["Vitesse du vent"] = f"{round(prevision.vitesse_vent*SecondesParHeure/1000)} Km/h"
+                break
+        return self.etat
 
 class Stockage(TacheFile):
     def __init__(self):
@@ -612,7 +658,7 @@ class Stockage(TacheFile):
                         self.stocker_cumuls(donnees)
                         # Sauvegarde quotidienne de la base
                         cumul:Cumuls = donnees
-                        if cumul.datation % SecondesParJour == 0:  # Il est 0h UTC
+                        if cumul.datation % SecondesParHeure == 0:  # A chaque heure pleine
                             self.sauvegarder(cumul.datation)
                             self.initier_journee(cumul.datation)
                     case ChauffeEau.__name__:
@@ -810,6 +856,7 @@ class Equipement(TacheFile):
         self.demande_energie:float = 0.0
         self.puissance_utilisee:float = 0.0
         self.en_fonctionnement:bool = False
+        self.etat = {}
 
     @abstractmethod
     def configurer(self, configuration:Dict[str,Any]) -> None:
@@ -820,20 +867,30 @@ class Equipement(TacheFile):
         pass
 
     @abstractmethod
+    def verifier_consommation(self, puissance:float) -> float:
+        """
+        Actualise la puissance réellement consommée par un équipement,
+        en attendant que l'équipement remonte son état.
+        (Utile lorsque la période de mise à jour de l'état est longue)
+        :param puissance: puissance à répartir entre les équipement
+        :return: la puissance restant à répartir
+        """
+        pass
+
+    @abstractmethod
     def reserver_energie(self, energies: List[Energie], solaire_pur:bool) -> None:
         pass
 
     @abstractmethod
-    def reduire_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
+    def reduire_puissance(self, puissance_disponible: float, datation:int, mode_energie: ModeEnergie) -> float:
         pass
 
     @abstractmethod
-    def augmenter_puissance(self, puissance_disponible:float, mode_energie:ModeEnergie) -> float:
+    def augmenter_puissance(self, puissance_disponible: float, datation:int, mode_energie: ModeEnergie) -> float:
         pass
 
-    @abstractmethod
-    def lire_etat(self) -> Dict[str, Any]:
-        return {"Nom": self.nom, "En fonctionnement": self.en_fonctionnement, "Puissance": self.puissance_utilisee}
+    def lire_etat(self) -> Dict[str, str]:
+        self.etat["Puissance utilisée"] = f"{round(self.puissance_utilisee)} W"
 
 
 class ConsommationDeFond(Equipement):
@@ -843,31 +900,51 @@ class ConsommationDeFond(Equipement):
 
     def configurer(self, configuration:Dict[str,str]) -> None:
         logger.info("Configuration de la consommation de fond")
-        for cle in ["puissance","priorite"]:
+        for cle in ["nom","puissance","priorite"]:
             if not cle in configuration:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
+        self.nom = configuration["nom"]
         self.puissance_max = float(configuration["puissance"])
         self.priorite = int(configuration["priorite"])
         self.puissance_utilisee = float(self.puissance_max)
         self.demande_energie = self.puissance_max * HeuresParJour
+        self.etat["Puissance nominale"] = f"{round(self.puissance_max)} W"
 
     def estimer_demande(self, datation:int) -> float:
         return self.demande_energie
+
+    def verifier_consommation(self, puissance:float) -> float:
+        """
+        La puissance utilisée par les équipements non-pilotés est
+        la puissance mesurée réduite de la puissance utilisée par les équipements pilotés
+        :param puissance: puissance estimée non consommée par les équipements pilotés
+        :return: l'erreur de répartition de puissance (valeur négative)
+        """
+        if puissance > 0:
+            self.puissance_utilisee = puissance
+            puissance = 0.0
+        else:
+            self.puissance_utilisee = 0.0
+        return puissance
 
     def reserver_energie(self, energies: List[Energie], solaire_pur:bool) -> None:
         tranche_energie = self.puissance_max / QuartHeureParHeure
         for energie in energies:
             energie.planifiee += tranche_energie
 
-    def reduire_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
+    def reduire_puissance(self, puissance_disponible: float, datation:int, mode_energie: ModeEnergie) -> float:
         return 0.0
 
-    def augmenter_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
+    def augmenter_puissance(self, puissance_disponible: float, datation:int, mode_energie: ModeEnergie) -> float:
         return self.puissance_max
 
     def run(self) -> None:
         logger.info("Consommation de fond - Tache éphémère")
         self.estimer_demande(None)
+
+    def lire_etat(self) -> Dict[str, Any]:
+        self.etat["Puissance utilisée"] = f"{round(self.puissance_utilisee)} W"
+        return self.etat
 
 
 class EquipementToutOuRien(Equipement):
@@ -876,13 +953,13 @@ class EquipementToutOuRien(Equipement):
         super().__init__(nom, taille_file)
         self.puissance_demarrage = 0.0
 
-    def reduire_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
+    def reduire_puissance(self, puissance_disponible: float, datation:int, mode_energie: ModeEnergie) -> float:
         puissance_liberee:float = 0.0
         if puissance_disponible < 0.0 and self.en_fonctionnement:
             puissance_liberee = self.puissance_utilisee
         return puissance_liberee
 
-    def augmenter_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
+    def augmenter_puissance(self, puissance_disponible: float, datation:int, mode_energie: ModeEnergie) -> float:
         puissance_reservable = 0.0
         if puissance_disponible > self.puissance_demarrage and not self.en_fonctionnement :
             # Affecter la puissance necessaire à l'équipement
@@ -899,7 +976,7 @@ class EquipementMultiNiveaux(Equipement):
         self.niveaux_puissances:List[float] = []
         self.niveau_courant:float = 0.0
 
-    def reduire_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
+    def reduire_puissance(self, puissance_disponible: float, datation, mode_energie: ModeEnergie) -> float:
         puissance_liberee:float = 0.0
         if puissance_disponible < 0.0 and self.en_fonctionnement:
             for niveau in reversed(self.niveaux_puissances):
@@ -910,7 +987,7 @@ class EquipementMultiNiveaux(Equipement):
                     break
         return puissance_liberee
 
-    def augmenter_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
+    def augmenter_puissance(self, puissance_disponible: float, datation, mode_energie: ModeEnergie) -> float:
         puissance_reservable = 0.0
         if puissance_disponible > 0.0 :
             # Affecter la puissance necessaire à l'équipement
@@ -933,15 +1010,17 @@ class EquipementAriston(EquipementToutOuRien):
         self.semaphore = Semaphore()
         self.temperature_eau:float = 0.0
         self.temperature_consigne : float = 0.0
+        self.datation_consigne:int = 0
         self.profil_temperature : List[(int,float)] = []
         self.planifications:Dict[int,EquipementAriston.Planification] = {}
         self.stockage:Stockage = stockage
 
     def configurer(self, configuration:Dict[str,str]) -> None:
         logger.info(f"Configuration de l'équipement Ariston")
-        for cle in ["username","password","gateway","capacite","puissance","temperature_max","temperature_min","periode_suivi","marge_activation","periode_analyse","priorite"]:
+        for cle in ["nom","username","password","gateway","capacite","puissance","temperature_max","temperature_min","periode_suivi","marge_activation","periode_analyse","priorite"]:
             if not cle in configuration:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
+        self.nom:str = configuration["nom"]
         self.username:str =  configuration["username"]
         self.password:str = configuration["password"]
         self.gateway:str = configuration["gateway"]
@@ -998,6 +1077,19 @@ class EquipementAriston(EquipementToutOuRien):
             self.queue.put(action)
         self.semaphore.release()
         return self.demande_energie
+
+    def verifier_consommation(self, puissance:float) -> float:
+        """
+        Compense le retard d'actualisation de la puissance consommée.
+        :param puissance: puissance à répartir entre les équipements
+        :return: puissance restant à répartir
+        """
+        if self.puissance_utilisee > puissance and self.en_fonctionnement:
+            self.puissance_utilisee = 0.0
+            self.en_fonctionnement = False
+        else:
+            puissance -= self.puissance_utilisee
+        return puissance
 
     def reserver_energie(self, energies:List[Energie], solaire_pur:bool) -> None:
         """
@@ -1066,18 +1158,20 @@ class EquipementAriston(EquipementToutOuRien):
         logger.debug(f"Ariston - planification eau-chaude disponible : {self.planifications}")
         self.semaphore.release()
 
-    def reduire_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
+    def reduire_puissance(self, puissance_disponible: float, datation:int, mode_energie: ModeEnergie) -> float:
         """
         Vérifie si le chauffe-eau consomme de l'énergie
         Réduit la consigne du chauffe-eau pour libérer de la puissance
+        :param datation:
         :param puissance_disponible: négative lorsque l'installation est en surcharge
         :param mode_energie: Mode d'énergie à prendre en compte
         :return: la puissance libérée par le chauffe-eau
         """
-        puissance_liberee = super().reduire_puissance(puissance_disponible, mode_energie)
+        puissance_liberee = super().reduire_puissance(puissance_disponible, datation, mode_energie)
         try:
             self.semaphore.acquire()
             if (puissance_liberee > 0.0 or mode_energie == ModeEnergie.Minimal) and self.temperature_consigne > self.temperature_min:
+                self.datation_consigne = datation
                 action = Equipement.Action('temperature_consigne',self.temperature_min)
                 self.queue.put(action)
             else:
@@ -1088,24 +1182,28 @@ class EquipementAriston(EquipementToutOuRien):
             self.semaphore.release()
         return puissance_liberee
 
-    def augmenter_puissance(self, puissance_disponible: float, mode_energie:ModeEnergie) -> float:
+    def augmenter_puissance(self, puissance_disponible: float, datation:int, mode_energie: ModeEnergie) -> float:
         """
         Vérifie si le chauffe-eau peut consommer de l'énergie
         Augmente la consigne du chauffe-eau pour réserver, si nécessaire, la puissance disponible
+        :param datation:
         :param puissance_disponible: positive lorsque le chauffe-eau peut en prélever
         :param mode_energie: Mode d'énergie à prendre en compte
         :return: la puissance réservée par le chauffe-eau
         """
-        puissance_reservable = super().augmenter_puissance(puissance_disponible, mode_energie)
-        try:
-            self.semaphore.acquire()
-            if puissance_reservable > 0.0 and self.temperature_consigne < self.temperature_jour:
-                action = Equipement.Action('temperature_consigne',self.temperature_jour)
-                self.queue.put(action)
-        except Exception as e:
-            logger.error(f"{__class__}.{__name__} : {e}")
-        finally:
-            self.semaphore.release()
+        puissance_reservable:float = 0.0
+        if datation - self.datation_consigne >= self.periode_suivi:
+            puissance_reservable = super().augmenter_puissance(puissance_disponible, datation, mode_energie)
+            try:
+                self.semaphore.acquire()
+                if puissance_reservable > 0.0 and self.temperature_consigne < self.temperature_jour:
+                    self.datation_consigne = datation
+                    action = Equipement.Action('temperature_consigne',self.temperature_jour)
+                    self.queue.put(action)
+            except Exception as e:
+                logger.error(f"{__class__}.{__name__} : {e}")
+            finally:
+                self.semaphore.release()
         return puissance_reservable
 
     def run(self) -> None:
@@ -1163,9 +1261,10 @@ class EquipementAriston(EquipementToutOuRien):
         logger.info("Equipement Ariston arrêté")
 
     def lire_etat(self) -> Dict[str, Any]:
-        etat = super().lire_etat()
-        etat["Température eau"] = self.temperature_eau
-        return etat
+        super().lire_etat()
+        self.etat["Température eau"] = f"{self.temperature_eau} °C"
+        self.etat["Température consigne"] = f"{self.temperature_consigne} °C"
+        return self.etat
 
     def lire_profil_eau_chaude(self) -> Dict[int, float]:
         return {datation: self.temperature_min-planification.ecart_consigne for (datation,planification) in self.planifications.items()}
@@ -1229,7 +1328,7 @@ class Repartiteur(TacheFile):
 
     def configurer(self, configuration:Dict[str,str]) -> None:
         logger.info("Configuration du répartiteur")
-        for cle in ["nb_panneaux","surface_panneau","rendement_panneau","puissance_crete","abonnement","tarif_heures_creuses", "tarif_heures_pleines", "tarif_rachat", "seuil_solaire_seul", "heures_creuses","equipements"]:
+        for cle in ["nb_panneaux","surface_panneau","rendement_panneau","puissance_crete", "seuil_solaire_seul","equipements"]:
             if not cle in configuration:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
         for entree,valeur in configuration.items():
@@ -1242,28 +1341,28 @@ class Repartiteur(TacheFile):
                     self.rendement_panneau = float(valeur)
                 case "puissance_crete":
                     self.puissance_crete = float(valeur)
-                case "abonnement":
-                    self.puissance_abonnement = float(valeur)
-                case "tarif_heures_creuses":
-                    self.tarif_heures_creuses = float(valeur)
-                case "tarif_heures_pleines":
-                    self.tarif_heures_pleines = float(valeur)
-                case "tarif_rachat":
-                    self.tarif_rachat = float(valeur)
                 case "seuil_solaire_seul":
                     self.seuil_solaire_seul = float(valeur)
-                case "heures_creuses":
-                    self.heures_creuses:List[List[int]] = []
-                    heures_creuses = ast.literal_eval(valeur)
-                    for periode_str in heures_creuses:
-                        periode:List[int] = []
-                        for horaire_str in periode_str:
-                            horaire = time.strptime(horaire_str, "%H:%M")
-                            periode.append(horaire.tm_hour * SecondesParHeure + horaire.tm_min * SecondesParMinute)
-                        self.heures_creuses.append(periode)
                 case "equipements":
                     self.liste_equipements = valeur
         self.rendement_surface = self.nb_panneaux * self.surface_panneau * self.rendement_panneau
+
+    def ajouter_compteur(self, configuration:Dict[str,str]) -> None:
+        for cle in ["puissance","tarif_heures_creuses", "tarif_heures_pleines", "tarif_rachat", "heures_creuses"]:
+            if not cle in configuration:
+                logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
+        self.puissance_abonnement = float(configuration["puissance"])
+        self.tarif_heures_creuses = float(configuration["tarif_heures_creuses"])
+        self.tarif_heures_pleines = float(configuration["tarif_heures_pleines"])
+        self.tarif_rachat = float(configuration["tarif_rachat"])
+        self.heures_creuses:List[List[int]] = []
+        heures_creuses = ast.literal_eval(configuration["heures_creuses"])
+        for periode_str in heures_creuses:
+            periode:List[int] = []
+            for horaire_str in periode_str:
+                horaire = time.strptime(horaire_str, "%H:%M")
+                periode.append(horaire.tm_hour * SecondesParHeure + horaire.tm_min * SecondesParMinute)
+            self.heures_creuses.append(periode)
         self.heures_creuses_rentables:bool = (self.tarif_rachat / self.tarif_heures_creuses) > self.seuil_solaire_seul
 
     def ajouter_onduleur(self, configuration:Dict[str,str]) -> None:
@@ -1300,15 +1399,13 @@ class Repartiteur(TacheFile):
 
     def lire_puissances_installees(self) -> Dict[str, float]:
         puissances = {}
-        puissances['compteur'] = self.puissance_abonnement
-        puissances['onduleur'] = self.puissance_onduleur
         for equipement in self.equipements:
             puissances[equipement.nom] = equipement.puissance_max
         return puissances
 
     def lire_profil_eau_chaude(self) -> Dict[int, float]:
         for equipement in self.equipements:
-            if equipement.nom == 'ariston':
+            if isinstance(equipement, EquipementAriston):
                 return equipement.lire_profil_eau_chaude()
         else:
             return {}
@@ -1382,9 +1479,10 @@ class Repartiteur(TacheFile):
     def repartir(self, puissance:Puissances) -> None:
         # Déterminer la puissance consommée instantannée
         logger.debug(f"Repartir : {puissance}")
-        self.puissances_instantanees = asdict(puissance)
+        puissance_verifiee = puissance.onduleur + puissance.compteur
         self.puissance_utilisee = 0.0
-        for equipement in self.equipements:
+        for equipement in sorted(self.equipements, key=attrgetter('priorite'), reverse=True):
+            puissance_verifiee = equipement.verifier_consommation(puissance_verifiee)
             self.puissances_instantanees[equipement.nom]= equipement.puissance_utilisee
             self.puissance_utilisee += equipement.puissance_utilisee
             equipement.estimer_demande(puissance.datation)
@@ -1392,10 +1490,12 @@ class Repartiteur(TacheFile):
         puissance_disponible = self.evaluer_disponibilite(puissance)
         # Reduire la puissance des équipements les moins prioritaires
         for equipement in sorted(self.equipements, key=attrgetter('priorite'), reverse=True):
-            puissance_disponible += equipement.reduire_puissance(puissance_disponible, self.mode_courant)
+            puissance_disponible += equipement.reduire_puissance(puissance_disponible, puissance.datation,
+                                                                 self.mode_courant)
         # Augmenter la puissance des équipements les plus prioritaires
         for equipement in self.equipements:
-            puissance_disponible -= equipement.augmenter_puissance(puissance_disponible, self.mode_courant)
+            puissance_disponible -= equipement.augmenter_puissance(puissance_disponible, puissance.datation,
+                                                                   self.mode_courant)
             self.puissances_instantanees[equipement.nom] = equipement.puissance_utilisee
 
     def estimer_production(self, previsions:List[Prevision]) -> List[Energie]:
@@ -1554,6 +1654,12 @@ class Repartiteur(TacheFile):
 
     def lire_energies_planifiees(self) -> Dict[int, float]:
         return {energie.heure: round(energie.planifiee) for energie in self.energies}
+
+    def lire_etat(self):
+        etat = {}
+        for equipement in self.equipements:
+            etat[equipement.nom] = equipement.lire_etat()
+        return etat
 
 
 class SuiviPuissance(TacheFile):
@@ -1737,6 +1843,7 @@ def lancer() -> None:
     suivi_energie.abonner([stockage])
     repartiteur.abonner([stockage])
     repartiteur.ajouter_onduleur(configuration["onduleur"])
+    repartiteur.ajouter_compteur(configuration["compteur"])
     repartiteur.ajouter_equipements(configuration,[stockage])
     stockage.charger_sauvegarde()
     stockage.creer_table_meteo()
@@ -1788,13 +1895,17 @@ def arreter():
 def accueillir() -> str:
     return "Equilix API"
 
+@rest.get("/puissance/datation")
+def lire_datation_puissance() -> int:
+    return compteur.releve.datation
+
 @rest.get("/puissance/installee/toutes")
 def lire_puissances_installees() -> Dict[str, float]:
-    return repartiteur.lire_puissances_installees()
+    return compteur.lire_puissance_installee() | onduleur.lire_puissance_installee() | repartiteur.lire_puissances_installees()
 
 @rest.get("/puissance/instantanee/toutes")
 def lire_puissances_instantanees() -> Dict[str, float]:
-    return repartiteur.puissances_instantanees
+    return compteur.lire_puissance_instantanee() | onduleur.lire_puissance_instantanee() | repartiteur.puissances_instantanees
 
 @rest.get("/energie/estimee/toutes")
 def lire_energies_estimees() -> Dict[int, float]:
@@ -1815,6 +1926,12 @@ def lire_energies_jour() -> Dict[str, float]:
 @rest.get("/eau_chaude/planifiee/toutes")
 def lire_profil_eau_chaude() -> Dict[int, float]:
     return repartiteur.lire_profil_eau_chaude()
+
+@rest.get("/etat/global")
+def lire_etat_global() -> Dict[str, Any]:
+    maintenant = dt.now(tz=timezone.utc).timestamp()
+    return {"Installation":{compteur.nom:compteur.lire_etat(),onduleur.nom:onduleur.lire_etat(),suivi_meteo.nom:suivi_meteo.lire_etat(int(maintenant))},
+        "Equipements":repartiteur.lire_etat()}
 
 if __name__ == "__main__":
     # Définir le répertoire de travail

@@ -2,7 +2,7 @@ Equilix est une application de pilotage des équipements consommant l'énergie p
 
 * Estime la production photovoltaïque d'après les prévisions météo
 * Surveille la production photovoltaïque réelle
-* Surveille la consommation puisée sur le réseau
+* Surveille la consommation prélevée sur le réseau
 * Surveille l'énergie photovoltaïque injectée sur le réseau
 * Limite la puissance consommée sur le réseau (délestage)
 * Prend en compte les plages de tarification en heures creuses
