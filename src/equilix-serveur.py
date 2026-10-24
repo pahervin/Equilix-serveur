@@ -236,6 +236,7 @@ class SuiviCompteur(SuiviPeriodique):
         self.port = int(configuration["port_ip"])
         self.modbus_id = int(configuration["modbus_id"])
         self.puissance_max = float(configuration["puissance"])
+        self.etat = {"Puissance installée":f"{round(self.puissance_max)} W"}
         self.periode = int(configuration["periode_suivi"])
         self.client_sunspec = SunSpecModbusClientDeviceTCP(self.modbus_id, self.adresse_ip, self.port)
         self.semaphore.acquire()
@@ -331,7 +332,7 @@ class SuiviOnduleur(SuiviPeriodique):
         self.modbus_id = int(configuration["modbus_id"])
         self.puissance_max = float(configuration["puissance"])
         self.periode = int(configuration["periode_suivi"])
-        self.etat = {"Puissance installée":f"{self.puissance_max} W"}
+        self.etat = {"Puissance installée":f"{round(self.puissance_max)} W"}
         self.client_sunspec = SunSpecModbusClientDeviceTCP(self.modbus_id, self.adresse_ip, self.port)
         self.semaphore.acquire()
         self.client_sunspec.scan()
@@ -528,7 +529,7 @@ class SuiviMeteo(SuiviPeriodique):
         for prevision in self.previsions:
             if prevision.datation//SecondesParQuartHeure == datation//SecondesParQuartHeure:
                 self.etat["Température"] = f"{round(prevision.temperature)} °C"
-                self.etat["Vitesse du vent"] = f"{round(prevision.vitesse_vent*SecondesParHeure/1000)} Km/h"
+                self.etat["Vitesse du vent"] = f"{round(prevision.vitesse_vent)} Km/h"
                 break
         return self.etat
 
@@ -846,9 +847,9 @@ class Equipement(TacheFile):
         commande:str = 'vide'
         valeur:Any = 0.0
 
-    def __init__(self, nom: str, taille_file: int = 1):
+    def __init__(self, taille_file: int = 1):
         super().__init__(taille_file)
-        self.nom:str = nom
+        self.nom:str = ""
         self.puissance_max:float = 0.0
         self.heure_modif:int = int(dt.now(tz=timezone.utc).timestamp())
         self.priorite:int = 1
@@ -867,11 +868,12 @@ class Equipement(TacheFile):
         pass
 
     @abstractmethod
-    def verifier_consommation(self, puissance:float) -> float:
+    def verifier_consommation(self, puissance: float, datation:int) -> float:
         """
         Actualise la puissance réellement consommée par un équipement,
         en attendant que l'équipement remonte son état.
         (Utile lorsque la période de mise à jour de l'état est longue)
+        :param datation:
         :param puissance: puissance à répartir entre les équipement
         :return: la puissance restant à répartir
         """
@@ -893,10 +895,10 @@ class Equipement(TacheFile):
         self.etat["Puissance utilisée"] = f"{round(self.puissance_utilisee)} W"
 
 
-class ConsommationDeFond(Equipement):
+class EquipementsNonPilotes(Equipement):
 
-    def __init__(self,nom:str):
-        super().__init__(nom, taille_file=1)
+    def __init__(self):
+        super().__init__(taille_file=1)
 
     def configurer(self, configuration:Dict[str,str]) -> None:
         logger.info("Configuration de la consommation de fond")
@@ -913,10 +915,11 @@ class ConsommationDeFond(Equipement):
     def estimer_demande(self, datation:int) -> float:
         return self.demande_energie
 
-    def verifier_consommation(self, puissance:float) -> float:
+    def verifier_consommation(self, puissance: float, datation) -> float:
         """
         La puissance utilisée par les équipements non-pilotés est
         la puissance mesurée réduite de la puissance utilisée par les équipements pilotés
+        :param datation:
         :param puissance: puissance estimée non consommée par les équipements pilotés
         :return: l'erreur de répartition de puissance (valeur négative)
         """
@@ -949,8 +952,8 @@ class ConsommationDeFond(Equipement):
 
 class EquipementToutOuRien(Equipement):
 
-    def __init__(self, nom: str, taille_file: int = 1):
-        super().__init__(nom, taille_file)
+    def __init__(self, taille_file: int = 1):
+        super().__init__(taille_file)
         self.puissance_demarrage = 0.0
 
     def reduire_puissance(self, puissance_disponible: float, datation:int, mode_energie: ModeEnergie) -> float:
@@ -972,7 +975,7 @@ class EquipementMultiNiveaux(Equipement):
     Equipement qui a plusieurs puissances de fonctionnement.
     """
     def __init__(self, nom:str, taille_file: int = 1) -> None:
-        super().__init__(nom, taille_file)
+        super().__init__(taille_file)
         self.niveaux_puissances:List[float] = []
         self.niveau_courant:float = 0.0
 
@@ -1005,8 +1008,8 @@ class EquipementAriston(EquipementToutOuRien):
         ecart_consigne:float = 0.0
         energie_disponible:float = 0.0
 
-    def __init__(self, nom:str, stockage:Stockage) -> None:
-        super().__init__(nom, 2)
+    def __init__(self, stockage: Stockage) -> None:
+        super().__init__(2)
         self.semaphore = Semaphore()
         self.temperature_eau:float = 0.0
         self.temperature_consigne : float = 0.0
@@ -1078,18 +1081,26 @@ class EquipementAriston(EquipementToutOuRien):
         self.semaphore.release()
         return self.demande_energie
 
-    def verifier_consommation(self, puissance:float) -> float:
+    def verifier_consommation(self, puissance: float, datation:int) -> float:
         """
         Compense le retard d'actualisation de la puissance consommée.
+        Demande le rafraichissement de l'état
+        :param datation:
         :param puissance: puissance à répartir entre les équipements
         :return: puissance restant à répartir
         """
+        self.semaphore.acquire()
+        # Détecter l'arrêt de la chauffe
         if self.puissance_utilisee > puissance and self.en_fonctionnement:
             self.puissance_utilisee = 0.0
             self.en_fonctionnement = False
-        else:
-            puissance -= self.puissance_utilisee
-        return puissance
+        # Détecter le lancement de la chauffe
+        elif self.puissance_utilisee < puissance and datation - self.datation_consigne > self.periode_suivi:
+            self.datation_consigne = datation
+            action = Equipement.Action('suivi', datation)
+            self.queue.put(action)
+        self.semaphore.release()
+        return puissance - self.puissance_utilisee
 
     def reserver_energie(self, energies:List[Energie], solaire_pur:bool) -> None:
         """
@@ -1385,9 +1396,9 @@ class Repartiteur(TacheFile):
             equipement = None
             match nom_equipement:
                 case 'consommation de fond':
-                    equipement = ConsommationDeFond(nom_equipement)
+                    equipement = EquipementsNonPilotes()
                 case 'ariston':
-                    equipement = EquipementAriston(nom_equipement, self.stockage)
+                    equipement = EquipementAriston(self.stockage)
                 case _:
                     logger.fatal(f"{__class__.__name__} - équipement non implémenté : {nom_equipement}")
                     break
@@ -1482,7 +1493,7 @@ class Repartiteur(TacheFile):
         puissance_verifiee = puissance.onduleur + puissance.compteur
         self.puissance_utilisee = 0.0
         for equipement in sorted(self.equipements, key=attrgetter('priorite'), reverse=True):
-            puissance_verifiee = equipement.verifier_consommation(puissance_verifiee)
+            puissance_verifiee = equipement.verifier_consommation(puissance_verifiee, puissance.datation)
             self.puissances_instantanees[equipement.nom]= equipement.puissance_utilisee
             self.puissance_utilisee += equipement.puissance_utilisee
             equipement.estimer_demande(puissance.datation)
