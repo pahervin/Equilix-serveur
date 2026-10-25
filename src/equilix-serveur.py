@@ -529,7 +529,7 @@ class SuiviMeteo(SuiviPeriodique):
         for prevision in self.previsions:
             if prevision.datation//SecondesParQuartHeure == datation//SecondesParQuartHeure:
                 self.etat["Température"] = f"{round(prevision.temperature)} °C"
-                self.etat["Vitesse du vent"] = f"{round(prevision.vitesse_vent)} Km/h"
+                self.etat["Vitesse du vent"] = f"{round(prevision.vitesse_vent,1)} Km/h"
                 break
         return self.etat
 
@@ -910,7 +910,7 @@ class EquipementsNonPilotes(Equipement):
         self.priorite = int(configuration["priorite"])
         self.puissance_utilisee = float(self.puissance_max)
         self.demande_energie = self.puissance_max * HeuresParJour
-        self.etat["Puissance nominale"] = f"{round(self.puissance_max)} W"
+        self.etat["Consommation de fond"] = f"{round(self.puissance_max)} W"
 
     def estimer_demande(self, datation:int) -> float:
         return self.demande_energie
@@ -1074,10 +1074,6 @@ class EquipementAriston(EquipementToutOuRien):
                 if self.temperature_jour != self.temperature_consigne and self.temperature_consigne > self.temperature_min:
                     action = Equipement.Action('temperature_consigne',temperature_jour)
                     self.queue.put(action)
-        # Demander le rafraichissement de l'état
-        if datation % self.periode_suivi == 0:
-            action = Equipement.Action('suivi', datation)
-            self.queue.put(action)
         self.semaphore.release()
         return self.demande_energie
 
@@ -1091,12 +1087,18 @@ class EquipementAriston(EquipementToutOuRien):
         """
         self.semaphore.acquire()
         # Détecter l'arrêt de la chauffe
-        if self.puissance_utilisee > puissance and self.en_fonctionnement:
-            self.puissance_utilisee = 0.0
-            self.en_fonctionnement = False
+        if self.puissance_utilisee > puissance:
+            if self.en_fonctionnement:
+                self.puissance_utilisee = 0.0
+                self.en_fonctionnement = False
         # Détecter le lancement de la chauffe
-        elif self.puissance_utilisee < puissance and datation - self.datation_consigne > self.periode_suivi:
-            self.datation_consigne = datation
+        else:
+            if not self.en_fonctionnement and datation - self.datation_consigne >= self.periode_suivi:
+                self.datation_consigne = datation
+                action = Equipement.Action('suivi', datation)
+                self.queue.put(action)
+        # Demander le rafraichissement de l'état
+        if datation % self.periode_suivi == 0 and datation - self.datation_consigne >= self.periode_suivi:
             action = Equipement.Action('suivi', datation)
             self.queue.put(action)
         self.semaphore.release()
