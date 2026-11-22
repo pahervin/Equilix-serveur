@@ -29,21 +29,19 @@ from dateutil import tz
 from openmeteo_requests import OpenMeteoRequestsError
 from retry_requests import retry
 from sunspec2.modbus.client import SunSpecModbusClientDeviceTCP
-from sunspec2.modbus.modbus import ModbusClientError, ModbusClientTCP
+from sunspec2.modbus.modbus import ModbusClientError
 from wattpilot_api import Wattpilot, LoadMode, CarStatus, AuthenticationError, ConnectionError
 
-WattsParKiloWatt = 1000.0
-
-DureePrevisionPassee = 8
-
-QuartHeureParHeure:int = 4
 
 SecondesParHeure:int = 3600
+QuartHeureParHeure:int = 4
 SecondesParQuartHeure:int = SecondesParHeure // QuartHeureParHeure
 SecondesParMinute:int = 60
 HeuresParJour:int = 24
 SecondesParJour:int = (HeuresParJour * SecondesParHeure)
+DureePrevisionPassee = 8
 GrammeParLitre:int = 1000
+WattsParKiloWatt = 1000.0
 JouleParGrammeKelvin:float = 4.18
 EnergieParDegreLitre:float = JouleParGrammeKelvin * GrammeParLitre / SecondesParHeure
 TensionSecteur = 230
@@ -1395,6 +1393,8 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
             self.puissance_utilisee = self.equipement.power * WattsParKiloWatt
             if self.equipement.mode:
                 self.mode = LoadMode(self.equipement.mode)
+        else:
+            self.queue.put(Equipement.Action("connexion", None))
         self.semaphore.release()
         return puissance - self.puissance_utilisee
 
@@ -1494,13 +1494,15 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
 
     async def _changer_mode(self, mode:LoadMode) -> None:
         try:
-            await self.equipement.set_mode(mode)
+            if self.equipement.connected:
+                await self.equipement.set_mode(mode)
         except Exception as e:
             logger.exception(f"Wattpilot Flex - Changer de mode : {e}")
 
     async def _changer_courant(self, courant:int) -> None:
         try:
-            await self.equipement.set_current(courant)
+            if self.equipement.connected:
+                await self.equipement.set_current(courant)
         except Exception as e:
             logger.exception(f"Wattpilot Flex - Changer le courant : {e}")
 
@@ -1515,18 +1517,17 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
                     action = self.queue.get()
                     logger.info(f"Equipement Wattpiot - commande:{action}")
                     self.semaphore.acquire()
-                    # if not self.equipement.connected:
-                    #     self._boucle.run_until_complete(self._connecter())
-                    # Ignorer la commande si la connexion n'est pas établie
-                    if self.equipement.connected:
-                        match action.commande:
-                            case "mode":
-                                logger.info(f"{__class__.__name__} - Mode: {action.valeur.name}")
-                                self._boucle.run_until_complete(self._changer_mode(action.valeur))
-                            case "puissance":
-                                courant:int = floor(action.valeur/TensionSecteur)
-                                logger.info(f"{__class__.__name__} - Courant max: {courant}")
-                                self._boucle.run_until_complete(self._changer_courant(courant))
+                    match action.commande:
+                        case "connexion":
+                            logger.info(f"{__class__.__name__} - Connexion")
+                            self._boucle.run_until_complete(self._connecter())
+                        case "mode":
+                            logger.info(f"{__class__.__name__} - Mode: {action.valeur.name}")
+                            self._boucle.run_until_complete(self._changer_mode(action.valeur))
+                        case "puissance":
+                            courant:int = floor(action.valeur/TensionSecteur)
+                            logger.info(f"{__class__.__name__} - Courant max: {courant}")
+                            self._boucle.run_until_complete(self._changer_courant(courant))
                 except Empty:
                     continue
                 except Exception as e:
