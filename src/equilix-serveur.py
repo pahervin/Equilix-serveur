@@ -18,6 +18,7 @@ from queue import Queue, Empty
 from threading import Thread, Semaphore, Event
 from typing import Any, List, Dict
 
+import yaml
 from aiohttp import SocketTimeoutError
 from fastapi import FastAPI
 import ariston
@@ -30,8 +31,8 @@ from openmeteo_requests import OpenMeteoRequestsError
 from retry_requests import retry
 from sunspec2.modbus.client import SunSpecModbusClientDeviceTCP
 from sunspec2.modbus.modbus import ModbusClientError
-from wattpilot_api import Wattpilot, LoadMode, CarStatus, AuthenticationError, ConnectionError
-
+from wattpilot_api import Wattpilot, LoadMode, CarStatus, AuthenticationError, ConnectionError as WpConnectionError, \
+    CommandError
 
 SecondesParHeure:int = 3600
 QuartHeureParHeure:int = 4
@@ -224,6 +225,21 @@ class Configuration(Dict[str,Dict[str,str]]):
     def charger(self) -> None:
         self.parser = ConfigParser()
         self.parser.read(Configuration.fichier_config,encoding='utf-8')
+        for section in self.parser.sections():
+            self[section] = dict(self.parser.items(section))
+
+
+class Acces(Dict[str,Dict[str,str]]):
+    """Configuration du pilotage des équipements en domotique"""
+    fichier_config = f"./acces.properties"
+
+    def __init__(self):
+        super().__init__()
+        self.parser = None
+
+    def charger(self) -> None:
+        self.parser = ConfigParser()
+        self.parser.read(Acces.fichier_config,encoding='utf-8')
         for section in self.parser.sections():
             self[section] = dict(self.parser.items(section))
 
@@ -891,6 +907,10 @@ class Equipement(TacheFile):
         pass
 
     @abstractmethod
+    def acceder(self, acces:Dict[str,Any]) -> None:
+        pass
+
+    @abstractmethod
     def estimer_demande(self, datation:int) -> float:
         pass
 
@@ -1046,13 +1066,10 @@ class EquipementAriston(EquipementToutOuRien):
 
     def configurer(self, configuration:Dict[str,str]) -> None:
         logger.info(f"Configuration de l'équipement Ariston")
-        for cle in ["nom","username","password","gateway","capacite","puissance","temperature_max","temperature_min","periode_suivi","marge_activation","periode_analyse","priorite"]:
+        for cle in ["nom","capacite","puissance","temperature_max","temperature_min","periode_suivi","marge_activation","periode_analyse","priorite"]:
             if not cle in configuration:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
         self.nom:str = configuration["nom"]
-        self.username:str =  configuration["username"]
-        self.password:str = configuration["password"]
-        self.gateway:str = configuration["gateway"]
         self.capacite:float = float(configuration["capacite"])
         self.puissance_max:float = float(configuration["puissance"])
         self.temperature_max:float = float(configuration["temperature_max"])
@@ -1063,6 +1080,15 @@ class EquipementAriston(EquipementToutOuRien):
         self.periode_analyse = int(configuration["periode_analyse"])
         self.priorite = int(configuration["priorite"])
         self.puissance_demarrage = self.puissance_max * (1 + self.marge_activation / 100.0)
+
+    def acceder(self, acces:Dict[str,str]) -> None:
+        logger.info(f"Accès à l'équipement Ariston")
+        for cle in ["username","password","gateway"]:
+            if not cle in acces:
+                logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
+        self.username:str =  acces["username"]
+        self.password:str = acces["password"]
+        self.gateway:str = acces["gateway"]
         self.equipt = ariston.hello(self.username,self.password,self.gateway,language_tag='fr-FR')
 
     def charger_profil_temperature(self) -> float:
@@ -1299,6 +1325,7 @@ class EquipementAriston(EquipementToutOuRien):
                 finally:
                     self.semaphore.release()
         except:
+            self.equipt.api.set_evo_temperature(self.gateway,self.temperature_min)
             logger.info("Equipement Ariston arrêté")
 
     def lire_etat(self) -> Dict[str, Any]:
@@ -1363,16 +1390,22 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
 
     def configurer(self, configuration:Dict[str,str]) -> None:
         logger.info(f"Configuration de l'équipement Wattpilot Flex")
-        for cle in ["nom","valeurs_courant","adresse_ip","password","priorite"]:
+        for cle in ["nom","valeurs_courant","priorite"]:
             if not cle in configuration:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
         self.nom = configuration["nom"]
         valeurs_courant = ast.literal_eval(configuration["valeurs_courant"])
         self.niveaux_puissances = [float(courant_str)*TensionSecteur for courant_str in valeurs_courant]
         self.puissance_max = max(self.niveaux_puissances)
-        self.adresse_ip = configuration["adresse_ip"]
-        self.password = configuration["password"]
         self.priorite = int(configuration["priorite"])
+
+    def acceder(self, acces:Dict[str,Any]) -> None:
+        logger.info(f"Accès à l'équipement Wattpilot Flex")
+        for cle in ["adresse_ip","password"]:
+            if not cle in acces:
+                logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
+        self.adresse_ip = acces["adresse_ip"]
+        self.password = acces["password"]
         self.equipement = Wattpilot(self.adresse_ip, self.password)
 
     def estimer_demande(self, datation:int) -> float:
@@ -1386,6 +1419,9 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
     def verifier_consommation(self, puissance: float, datation:int) -> float:
         self.semaphore.acquire()
         if self.equipement.connected:
+            # Maintenir la connexion hors charge
+            self.queue.put(Equipement.Action("ct", "Délesteur"))
+            # Mettre jour les infos de l'équipement
             self.courant = self.equipement.current
             if self.equipement.car_connected:
                 self.etat_charge = CarStatus(self.equipement.car_connected)
@@ -1393,8 +1429,6 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
             self.puissance_utilisee = self.equipement.power * WattsParKiloWatt
             if self.equipement.mode:
                 self.mode = LoadMode(self.equipement.mode)
-        else:
-            self.queue.put(Equipement.Action("connexion", None))
         self.semaphore.release()
         return puissance - self.puissance_utilisee
 
@@ -1410,11 +1444,12 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
         if self.mode != LoadMode.NEXTTRIP:
             # Définir le mode de charge en fonction du mode d'énergie
             match mode_energie:
-                case ModeEnergie.HeureCreuseMajoritaire:
+                case ModeEnergie.HeureCreuseMajoritaire | ModeEnergie.HeureCreuseEtSolaire:
                     # Basculer en mode Standard lorsque la puissance dépasse le seuil de fonctionnement
                     if self.mode != LoadMode.DEFAULT and puissance_disponible > min(self.niveaux_puissances):
                         self.queue.put(Equipement.Action("mode",LoadMode.DEFAULT))
-                case ModeEnergie.SolaireSeul | ModeEnergie.HeureCreuseEtSolaire | ModeEnergie.SolaireMajoritaire:
+                        self.queue.put(Equipement.Action("puissance",min(self.niveaux_puissances)))
+                case ModeEnergie.SolaireSeul | ModeEnergie.SolaireMajoritaire:
                     if self.mode != LoadMode.ECO:
                         # Consommer tout le surplus solaire disponible via le mode ECO de l'équipement
                         self.queue.put(Equipement.Action("mode",LoadMode.ECO))
@@ -1452,7 +1487,7 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
         self.semaphore.release()
 
     def sur_changement(self, propriete, valeur):
-        self.semaphore.acquire()
+        # self.semaphore.acquire()
         if propriete in ('alw','amp','car','err','lck','fbuf_pAcTotal'):
             logger.info(f"Wattpilot - changement - {propriete}={valeur}")
         match propriete:
@@ -1474,7 +1509,7 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
         # if self.equipement.mode:
         #     self.mode = LoadMode(self.equipement.mode)
         # self.info = DeviceInfo(self.equipement.)
-        self.semaphore.release()
+        # self.semaphore.release()
 
     async def _connecter(self) -> None:
         try:
@@ -1482,29 +1517,41 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
                 await self.equipement.connect()
         except AuthenticationError as e:
             logger.error(f"Wattpilot Flex - Erreur d'authentification : {e}")
-        except ConnectionError as e:
+        except WpConnectionError as e:
             logger.error(f"Wattpilot Flex - Erreur de connexion : {e}")
         finally:
             logger.info(f'Equipement Wattpilot Flex - Connecté:{self.equipement.connected}')
 
     async def _deconnecter(self) -> None:
-        if self.equipement.connected:
+        if self.equipement:
             await self.equipement.disconnect()
             logger.info(f'Equipement Wattpilot Flex - Connecté:{self.equipement.connected}')
 
     async def _changer_mode(self, mode:LoadMode) -> None:
         try:
-            if self.equipement.connected:
-                await self.equipement.set_mode(mode)
+            await self.equipement.set_mode(mode)
+        except WpConnectionError as e:
+            logger.error(f"Wattpilot Flex - Connecté : {self.equipement.connected}")
         except Exception as e:
             logger.exception(f"Wattpilot Flex - Changer de mode : {e}")
 
     async def _changer_courant(self, courant:int) -> None:
         try:
-            if self.equipement.connected:
-                await self.equipement.set_current(courant)
+            await self.equipement.set_current(courant)
+        except WpConnectionError as e:
+            logger.error(f"Wattpilot Flex - Connecté : {self.equipement.connected}")
         except Exception as e:
             logger.exception(f"Wattpilot Flex - Changer le courant : {e}")
+
+    async def _changer_propriete(self, nom:str, valeur:Any) -> None:
+        try:
+            await self.equipement.set_property(nom, valeur)
+        except WpConnectionError as e:
+            logger.error(f"Wattpilot Flex - Connecté : {self.equipement.connected}")
+        except CommandError as e:
+            logger.exception(f"Wattpilot Flex - Commande invalide : {e}")
+        except Exception as e:
+            logger.exception(f"Wattpilot Flex - Commande : {e}")
 
     def run(self):
         logger.info(f"Lancement de la tache de l'équipement Wattpilot Flex")
@@ -1512,15 +1559,13 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
         asyncio.set_event_loop(self._boucle)
         try:
             self._boucle.run_until_complete(self._connecter())
+            # self.equipement.on_property_change(self.sur_changement())
             while not self.arret.is_set():
                 try:
                     action = self.queue.get()
-                    logger.info(f"Equipement Wattpiot - commande:{action}")
+                    logger.debug(f"Equipement Wattpiot - commande:{action}")
                     self.semaphore.acquire()
                     match action.commande:
-                        case "connexion":
-                            logger.info(f"{__class__.__name__} - Connexion")
-                            self._boucle.run_until_complete(self._connecter())
                         case "mode":
                             logger.info(f"{__class__.__name__} - Mode: {action.valeur.name}")
                             self._boucle.run_until_complete(self._changer_mode(action.valeur))
@@ -1528,6 +1573,9 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
                             courant:int = floor(action.valeur/TensionSecteur)
                             logger.info(f"{__class__.__name__} - Courant max: {courant}")
                             self._boucle.run_until_complete(self._changer_courant(courant))
+                        case _:
+                            logger.debug(f"{__class__.__name__} - Propriété {action.commande}={action.valeur}")
+                            self._boucle.run_until_complete(self._changer_propriete(action.commande, action.valeur))
                 except Empty:
                     continue
                 except Exception as e:
@@ -1537,6 +1585,7 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
         except Exception as e:
             logger.info(f"Equipement Wattpilot Flex - tache arrêtée")
         finally:
+            self._boucle.run_until_complete(self._changer_mode(LoadMode.ECO))
             self._boucle.run_until_complete(self._deconnecter())
             self._boucle.close()
             logger.info(f"Equipement Wattpilot Flex - déconnecté")
@@ -1562,7 +1611,7 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
             case LoadMode.NEXTTRIP:
                 self.etat["Mode"] = 'Trajet'
         # self.semaphore.release()
-        if self.equipement.connected:
+        if self.equipement and self.equipement.connected:
             return self.etat
         else:
             return {"Connecté":'Non'}
@@ -1650,7 +1699,7 @@ class Repartiteur(TacheFile):
                 case "consommation":
                     self.consommation_onduleur = float(valeur)
 
-    def ajouter_equipements(self,configuration:Dict[str,Dict[str,str]],clients:List[TacheFile]) -> None:
+    def ajouter_equipements(self, configuration: Dict[str, Dict[str, str]], acces: Dict[str, Dict[str, str]], clients: List[TacheFile]) -> None:
         # Liste des équipements pilotés
         equipements = []
         for nom_equipement in ast.literal_eval(self.liste_equipements):
@@ -1667,6 +1716,8 @@ class Repartiteur(TacheFile):
                     break
             if equipement:
                 equipement.configurer(configuration[nom_equipement])
+                if nom_equipement in acces:
+                    equipement.acceder(acces[nom_equipement])
                 equipement.abonner(clients)
                 equipements.append(equipement)
         self.equipements = sorted(equipements, key=attrgetter('priorite'))
@@ -2089,6 +2140,7 @@ Arrête les tâches progressivement, puis sauvegarde de la base
 """
 
 configuration = Configuration()
+acces = Acces()
 onduleur = SuiviOnduleur()
 compteur = SuiviCompteur()
 suivi_meteo = SuiviMeteo()
@@ -2097,6 +2149,7 @@ suivi_puissance = SuiviPuissance()
 suivi_energie = SuiviEnergie()
 repartiteur = Repartiteur(stockage)
 
+# Lancer l'API REST
 rest = FastAPI(root_path='/equilix_api')
 
 def lancer() -> None:
@@ -2106,6 +2159,10 @@ def lancer() -> None:
     """
     logger.info("Démarrage de l'application solaire avec TCP/SunSpec...")
     minuit = dt.now(tz=timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    # Charger la configuration
+    configuration.charger()
+    acces.charger()
+    # Configurer les taches de l'application
     onduleur.configurer(configuration["onduleur"])
     compteur.configurer(configuration["compteur"])
     suivi_meteo.configurer(configuration["meteo"])
@@ -2113,6 +2170,7 @@ def lancer() -> None:
     suivi_puissance.periode_suivi = onduleur.periode
     suivi_energie.periode_suivi = SecondesParQuartHeure
     repartiteur.configurer(configuration["installation"])
+    # Structurer les échanges de données entre taches
     onduleur.abonner([suivi_puissance, suivi_energie])
     compteur.abonner([suivi_puissance, suivi_energie])
     suivi_meteo.abonner([repartiteur, stockage])
@@ -2120,17 +2178,21 @@ def lancer() -> None:
     suivi_puissance.abonner([repartiteur, stockage])
     suivi_energie.abonner([stockage])
     repartiteur.abonner([stockage])
+    # Structurer le répartiteur avec les éléments à superviser
     repartiteur.ajouter_onduleur(configuration["onduleur"])
     repartiteur.ajouter_compteur(configuration["compteur"])
-    repartiteur.ajouter_equipements(configuration,[stockage])
+    repartiteur.ajouter_equipements(configuration, acces, [stockage])
+    # Initialiser la base de données en mémoire
     stockage.charger_sauvegarde()
     stockage.creer_table_meteo()
     stockage.creer_table_energie()
     stockage.creer_table_puissance()
     stockage.creer_table_chauffe_eau()
+    # Initialiser les données quotidiennes
     cumul_0h = stockage.obtenir_energies(minuit.timetuple().tm_yday * SecondesParJour)
     suivi_energie.cumul_0h = cumul_0h
     suivi_energie.cumul = cumul_0h
+    # Lancer le fonctionnement multi-taches
     stockage.start()
     repartiteur.lancer()
     suivi_puissance.start()
@@ -2217,19 +2279,9 @@ if __name__ == "__main__":
     dname = os.path.dirname(abspath)
     os.chdir(dname)
 
-    # Charger la configuration
-    configuration.charger()
-    logging.basicConfig(
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-        handlers=[
-            TimedRotatingFileHandler(
-                configuration["journal"]["chemin"],
-                when='midnight',
-                utc=True,
-                backupCount=7)
-        ],
-        level=configuration["journal"]["niveau"]
-    )
+    with open('logs.yml') as stream:
+        logs_config = yaml.safe_load(stream.read())
+        logging.config.dictConfig(logs_config)
     logger = logging.getLogger(__name__)
     # Lancer l'application
     lancer()
