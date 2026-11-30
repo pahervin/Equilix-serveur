@@ -11,7 +11,6 @@ from configparser import ConfigParser
 from dataclasses import dataclass, asdict
 from datetime import datetime as dt, timezone, timedelta
 from enum import Enum
-from logging.handlers import TimedRotatingFileHandler
 from math import floor
 from operator import attrgetter
 from queue import Queue, Empty
@@ -214,19 +213,26 @@ class TacheFile(TacheArretable):
         self.queue.shutdown()
 
 
-class Configuration(Dict[str,Dict[str,str]]):
+class Configuration(Dict[str,Dict[str,Dict[str,str]]]):
     """Configuration du pilotage des équipements en domotique"""
-    fichier_config = f"./equilix-serveur.properties"
 
-    def __init__(self):
+    def __init__(self,chemin_config):
         super().__init__()
-        self.parser = None
+        self.chemin_config = chemin_config
 
     def charger(self) -> None:
-        self.parser = ConfigParser()
-        self.parser.read(Configuration.fichier_config,encoding='utf-8')
-        for section in self.parser.sections():
-            self[section] = dict(self.parser.items(section))
+        with open(self.chemin_config,'r',encoding='utf-8') as fichier:
+            configurations = yaml.safe_load(fichier.read())
+            for categorie,configuration in configurations.items():
+                self[categorie] = configuration
+
+    def changer_valeur(self, categorie, element, valeur):
+        self[categorie][element]['valeur'] = valeur
+        configurations:Dict[str,Dict[str,Dict[str,str]]] = {}
+        for categorie,configuration in self.items():
+            configurations[categorie] = configuration
+        with open(self.chemin_config,'w',encoding='utf-8') as fichier:
+            yaml.safe_dump(configurations, fichier, allow_unicode=True, sort_keys=False)
 
 
 class Acces(Dict[str,Dict[str,str]]):
@@ -255,29 +261,33 @@ class SuiviCompteur(SuiviPeriodique):
         self.modbus_id:int = 1
         self.puissance_max:float = 0.0
         self.semaphore = Semaphore()
-        self.client_sunspec:SunSpecModbusClientDeviceTCP = None
+        self.client_sunspec:SunSpecModbusClientDeviceTCP|None = None
         self.compteur = None
         self.releve:ReleveCompteur = ReleveCompteur()
         self.etat:Dict[str,str] = {}
 
-    def configurer(self, configuration:Dict[str,str]) -> None:
+    def configurer(self, configurations:Dict[str,Dict[str,str]]) -> None:
         logger.debug("Configuration du compteur")
+        valeurs = {cle: configuration['valeur'] for (cle, configuration) in configurations.items()}
         for cle in ["nom","adresse_ip","port_ip","modbus_id","puissance","periode_suivi"]:
-            if not cle in configuration:
+            if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        self.nom = configuration["nom"]
-        self.adresse_ip = configuration["adresse_ip"]
-        self.port = int(configuration["port_ip"])
-        self.modbus_id = int(configuration["modbus_id"])
-        self.puissance_max = float(configuration["puissance"])
+        self.nom = valeurs["nom"]
+        self.adresse_ip = valeurs["adresse_ip"]
+        self.port = int(valeurs["port_ip"])
+        self.modbus_id = int(valeurs["modbus_id"])
+        self.puissance_max = float(valeurs["puissance"])
         self.etat = {"Puissance installée":f"{round(self.puissance_max)} W"}
-        self.periode = int(configuration["periode_suivi"])
+        self.periode = int(valeurs["periode_suivi"])
         self.client_sunspec = SunSpecModbusClientDeviceTCP(self.modbus_id, self.adresse_ip, self.port)
         self.semaphore.acquire()
         self.client_sunspec.scan()
         self.compteur = self.client_sunspec.ac_meter_an_or_ab_float[0]
         self.semaphore.release()
         logger.info(f"Compteur configuré")
+
+    def changer_valeur(self, element, valeur):
+        pass
 
     def run(self) -> None:
         logger.info("Lancement de la tache de suivi du compteur")
@@ -336,6 +346,7 @@ class SuiviCompteur(SuiviPeriodique):
             self.etat["Puissance injectée"]=f"{-round(puissance)} W"
         return self.etat
 
+
 class SuiviOnduleur(SuiviPeriodique):
     """Onduleur pilotable via ModBus en TCP"""
 
@@ -347,7 +358,7 @@ class SuiviOnduleur(SuiviPeriodique):
         self.modbus_id:int = 1
         self.puissance_max:float = 0.0
         self.semaphore = Semaphore()
-        self.client_sunspec:SunSpecModbusClientDeviceTCP = None
+        self.client_sunspec:SunSpecModbusClientDeviceTCP|None = None
         self.capacite = None
         self.configuration = None
         self.status = None
@@ -357,17 +368,18 @@ class SuiviOnduleur(SuiviPeriodique):
         self.releve:ReleveOnduleur = ReleveOnduleur()
         self.etat:Dict[str,str] = {}
 
-    def configurer(self, configuration:Dict[str,str]) -> None:
+    def configurer(self, configurations:Dict[str,Dict[str,str]]) -> None:
         logger.debug("Configuration de l'onduleur")
+        valeurs = {cle: configuration['valeur'] for (cle, configuration) in configurations.items()}
         for cle in ["nom","adresse_ip","port_ip","modbus_id","puissance","periode_suivi"]:
-            if not cle in configuration:
+            if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        self.nom = configuration["nom"]
-        self.adresse_ip = configuration["adresse_ip"]
-        self.port = int(configuration["port_ip"])
-        self.modbus_id = int(configuration["modbus_id"])
-        self.puissance_max = float(configuration["puissance"])
-        self.periode = int(configuration["periode_suivi"])
+        self.nom = valeurs["nom"]
+        self.adresse_ip = valeurs["adresse_ip"]
+        self.port = int(valeurs["port_ip"])
+        self.modbus_id = int(valeurs["modbus_id"])
+        self.puissance_max = float(valeurs["puissance"])
+        self.periode = int(valeurs["periode_suivi"])
         self.etat = {"Puissance installée":f"{round(self.puissance_max)} W"}
         self.client_sunspec = SunSpecModbusClientDeviceTCP(self.modbus_id, self.adresse_ip, self.port)
         self.semaphore.acquire()
@@ -384,6 +396,9 @@ class SuiviOnduleur(SuiviPeriodique):
         self.controles.read()
         self.semaphore.release()
         logger.info(f"Onduleur configuré")
+
+    def changer_valeur(self, element, valeur):
+        pass
 
     def run(self) -> None:
         logger.info("Lancement de la tache de suivi de l'onduleur")
@@ -461,26 +476,28 @@ class SuiviMeteo(SuiviPeriodique):
         self.previsions:List[Prevision] = []
         self.etat:Dict[str,str] = {}
 
-    def configurer(self, configuration:Dict[str,str]) -> None:
+    def configurer(self, configurations:Dict[str,Dict[str,str]]) -> None:
         logger.info("Configuration du suivi météo")
+        valeurs = {cle: configuration['valeur'] for (cle, configuration) in configurations.items()}
         for cle in ["nom","url","duree_calcul"]:
-            if not cle in configuration:
+            if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        self.nom = configuration["nom"]
-        self.url = configuration["url"]
+        self.nom = valeurs["nom"]
+        self.url = valeurs["url"]
         # Temps de calcul de prévisions météo sur OpenMeteo
-        self.duree_calcul = int(configuration["duree_calcul"])
+        self.duree_calcul = int(valeurs["duree_calcul"])
 
-    def definir_installation(self, configuration:Dict[str,str]) -> None:
+    def definir_installation(self, configurations:Dict[str,Dict[str,str]]) -> None:
         """
         Applique les paramètres
 
-        :param configuration: Dictionnaire de valeurs
+        :param valeurs: Dictionnaire de valeurs
         """
+        valeurs = {cle: configuration['valeur'] for (cle, configuration) in configurations.items()}
         for cle in ["latitude","longitude","inclinaison","azimuth"]:
-            if not cle in configuration:
+            if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        for entree,valeur in configuration.items():
+        for entree,valeur in valeurs.items():
             match entree:
                 case "latitude":
                     self.latitude = float(valeur)
@@ -490,6 +507,9 @@ class SuiviMeteo(SuiviPeriodique):
                     self.inclinaison = int(valeur)
                 case "azimuth":
                     self.azimuth = int(valeur)
+
+    def changer_valeur(self, element, valeur):
+        pass
 
     def lire_previsions(self, heure_prevision) -> List[Prevision]:
         """
@@ -573,17 +593,19 @@ class SuiviMeteo(SuiviPeriodique):
                 break
         return self.etat
 
+
 class Stockage(TacheFile):
     def __init__(self):
         super().__init__(0)
         self.db_file_path:str = ""
-        self.connexion:sqlite3.Connection = None
+        self.connexion:sqlite3.Connection|None = None
         self.semaphore = Semaphore()
 
-    def configurer(self, configuration:Dict[str,str]):
+    def configurer(self, configurations:Dict[str,Dict[str,str]]):
         logger.debug("Configuration du stockage en BdD")
-        if "fichier_bdd" in configuration:
-            self.db_file_path = configuration["fichier_bdd"]
+        valeurs = {cle: configuration['valeur'] for (cle, configuration) in configurations.items()}
+        if "fichier_bdd" in valeurs:
+            self.db_file_path = valeurs["fichier_bdd"]
         else:
             logger.fatal(f"{__class__.__name__} : propriété 'fichier_bdd' absente de la configuration")
         self.connexion = sqlite3.connect(':memory:', check_same_thread=False)
@@ -903,7 +925,7 @@ class Equipement(TacheFile):
         self.etat:Dict[str,str] = {}
 
     @abstractmethod
-    def configurer(self, configuration:Dict[str,Any]) -> None:
+    def configurer(self, configurations:Dict[str,Any]) -> None:
         pass
 
     @abstractmethod
@@ -946,19 +968,20 @@ class EquipementsNonPilotes(Equipement):
     def __init__(self):
         super().__init__(taille_file=1)
 
-    def configurer(self, configuration:Dict[str,str]) -> None:
+    def configurer(self, configurations:Dict[str,Dict[str,str]]) -> None:
         logger.info("Configuration de la consommation de fond")
+        valeurs = {cle: configuration['valeur'] for (cle, configuration) in configurations.items()}
         for cle in ["nom","puissance","priorite"]:
-            if not cle in configuration:
+            if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        self.nom = configuration["nom"]
-        self.puissance_max = float(configuration["puissance"])
-        self.priorite = int(configuration["priorite"])
+        self.nom = valeurs["nom"]
+        self.puissance_max = float(valeurs["puissance"])
+        self.priorite = int(valeurs["priorite"])
         self.puissance_utilisee = float(self.puissance_max)
         self.demande_energie = self.puissance_max * HeuresParJour
         self.etat["Consommation de fond"] = f"{round(self.puissance_max)} W"
 
-    def estimer_demande(self, datation:int) -> float:
+    def estimer_demande(self, datation:int|None) -> float:
         return self.demande_energie
 
     def verifier_consommation(self, puissance: float, datation) -> float:
@@ -1064,21 +1087,22 @@ class EquipementAriston(EquipementToutOuRien):
         self.planifications:Dict[int,EquipementAriston.Planification] = {}
         self.stockage:Stockage = stockage
 
-    def configurer(self, configuration:Dict[str,str]) -> None:
+    def configurer(self, configurations:Dict[str,Dict[str,str]]) -> None:
         logger.info(f"Configuration de l'équipement Ariston")
+        valeurs = {cle: configuration['valeur'] for (cle, configuration) in configurations.items()}
         for cle in ["nom","capacite","puissance","temperature_max","temperature_min","periode_suivi","marge_activation","periode_analyse","priorite"]:
-            if not cle in configuration:
+            if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        self.nom:str = configuration["nom"]
-        self.capacite:float = float(configuration["capacite"])
-        self.puissance_max:float = float(configuration["puissance"])
-        self.temperature_max:float = float(configuration["temperature_max"])
-        self.temperature_min:float = float(configuration["temperature_min"])
-        self.temperature_jour = float(configuration["temperature_min"])
-        self.periode_suivi:int = int(configuration["periode_suivi"])
-        self.marge_activation:float = float(configuration["marge_activation"])
-        self.periode_analyse = int(configuration["periode_analyse"])
-        self.priorite = int(configuration["priorite"])
+        self.nom:str = valeurs["nom"]
+        self.capacite:float = float(valeurs["capacite"])
+        self.puissance_max:float = float(valeurs["puissance"])
+        self.temperature_max:float = float(valeurs["temperature_max"])
+        self.temperature_min:float = float(valeurs["temperature_min"])
+        self.temperature_jour = float(valeurs["temperature_min"])
+        self.periode_suivi:int = int(valeurs["periode_suivi"])
+        self.marge_activation:float = float(valeurs["marge_activation"])
+        self.periode_analyse = int(valeurs["periode_analyse"])
+        self.priorite = int(valeurs["priorite"])
         self.puissance_demarrage = self.puissance_max * (1 + self.marge_activation / 100.0)
 
     def acceder(self, acces:Dict[str,str]) -> None:
@@ -1388,16 +1412,17 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
         self.courant:int = 0
         self.equipement = None
 
-    def configurer(self, configuration:Dict[str,str]) -> None:
+    def configurer(self, configurations:Dict[str,Dict[str,str]]) -> None:
         logger.info(f"Configuration de l'équipement Wattpilot Flex")
+        valeurs = {cle: configuration['valeur'] for (cle, configuration) in configurations.items()}
         for cle in ["nom","valeurs_courant","priorite"]:
-            if not cle in configuration:
+            if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        self.nom = configuration["nom"]
-        valeurs_courant = ast.literal_eval(configuration["valeurs_courant"])
+        self.nom = valeurs["nom"]
+        valeurs_courant = ast.literal_eval(valeurs["valeurs_courant"])
         self.niveaux_puissances = [float(courant_str)*TensionSecteur for courant_str in valeurs_courant]
         self.puissance_max = max(self.niveaux_puissances)
-        self.priorite = int(configuration["priorite"])
+        self.priorite = int(valeurs["priorite"])
 
     def acceder(self, acces:Dict[str,Any]) -> None:
         logger.info(f"Accès à l'équipement Wattpilot Flex")
@@ -1468,7 +1493,7 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
         return puissance_reservable
 
     def reserver_energie(self, energies: List[Energie], solaire_pur:bool) -> None:
-        logger.info(f'Wattpilot Flex - état:{self.etat}')
+        logger.debug(f'Wattpilot Flex - état:{self.etat}')
         self.semaphore.acquire()
         demande = self.demande_energie
         for energie in energies:
@@ -1647,12 +1672,13 @@ class Repartiteur(TacheFile):
         self.puissances_instantanees:Dict[str,float] = {}
         self.etat_energie:Dict[str,str] = {}
 
-    def configurer(self, configuration:Dict[str,str]) -> None:
+    def configurer(self, configurations:Dict[str,Dict[str,str]]) -> None:
         logger.info("Configuration du répartiteur")
+        valeurs = {cle: configuration['valeur'] for (cle, configuration) in configurations.items()}
         for cle in ["nb_panneaux","surface_panneau","rendement_panneau","puissance_crete", "seuil_solaire_seul","equipements"]:
-            if not cle in configuration:
+            if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        for entree,valeur in configuration.items():
+        for entree,valeur in valeurs.items():
             match entree:
                 case "nb_panneaux":
                     self.nb_panneaux = int(valeur)
@@ -1668,16 +1694,20 @@ class Repartiteur(TacheFile):
                     self.liste_equipements = valeur
         self.rendement_surface = self.nb_panneaux * self.surface_panneau * self.rendement_panneau
 
-    def ajouter_compteur(self, configuration:Dict[str,str]) -> None:
+    def changer_valeur_composant(self, categorie, element, valeur):
+        pass
+
+    def ajouter_compteur(self, configurations:Dict[str,Dict[str,str]]) -> None:
+        valeurs = {cle: configuration['valeur'] for (cle, configuration) in configurations.items()}
         for cle in ["puissance","tarif_heures_creuses", "tarif_heures_pleines", "tarif_rachat", "heures_creuses"]:
-            if not cle in configuration:
+            if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        self.puissance_abonnement = float(configuration["puissance"])
-        self.tarif_heures_creuses = float(configuration["tarif_heures_creuses"])
-        self.tarif_heures_pleines = float(configuration["tarif_heures_pleines"])
-        self.tarif_rachat = float(configuration["tarif_rachat"])
+        self.puissance_abonnement = float(valeurs["puissance"])
+        self.tarif_heures_creuses = float(valeurs["tarif_heures_creuses"])
+        self.tarif_heures_pleines = float(valeurs["tarif_heures_pleines"])
+        self.tarif_rachat = float(valeurs["tarif_rachat"])
         self.heures_creuses:List[List[int]] = []
-        heures_creuses = ast.literal_eval(configuration["heures_creuses"])
+        heures_creuses = ast.literal_eval(valeurs["heures_creuses"])
         for periode_str in heures_creuses:
             periode:List[int] = []
             for horaire_str in periode_str:
@@ -1686,11 +1716,12 @@ class Repartiteur(TacheFile):
             self.heures_creuses.append(periode)
         self.heures_creuses_rentables:bool = (self.tarif_rachat / self.tarif_heures_creuses) > self.seuil_solaire_seul
 
-    def ajouter_onduleur(self, configuration:Dict[str,str]) -> None:
+    def ajouter_onduleur(self, configurations:Dict[str,Dict[str,str]]) -> None:
+        valeurs = {cle: configuration['valeur'] for (cle, configuration) in configurations.items()}
         for cle in ["puissance","rendement","consommation"]:
-            if not cle in configuration:
+            if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        for entree,valeur in configuration.items():
+        for entree,valeur in valeurs.items():
             match entree:
                 case "puissance":
                     self.puissance_onduleur = float(valeur)
@@ -1824,7 +1855,7 @@ class Repartiteur(TacheFile):
                                                                    self.mode_courant)
             self.puissances_instantanees[equipement.nom] = equipement.puissance_utilisee
 
-    def estimer_production(self, previsions:List[Prevision]) -> List[Energie]:
+    def estimer_production(self, previsions:List[Prevision]) -> None:
         """
         Estime la production d'énergie à partir des prévisions météo et de la configuration de l'installation
 
@@ -1937,7 +1968,7 @@ class Repartiteur(TacheFile):
         :param mode_reduit: Mode d'énergie réduite déduit de l'évaluation de la demande
         """
         self.periodes_energie.clear()
-        precedant:Energie = None
+        precedant:Energie|None = None
         periode_energie:PeriodeEnergie = None
         for energie in self.energies:
             # Définir les périodes sur les changements planifiés
@@ -2139,7 +2170,7 @@ Lance les tâches dans l'ordre de leurs dépendances.
 Arrête les tâches progressivement, puis sauvegarde de la base
 """
 
-configuration = Configuration()
+configuration = Configuration(f"./equilix-serveur.yml")
 acces = Acces()
 onduleur = SuiviOnduleur()
 compteur = SuiviCompteur()
@@ -2272,6 +2303,32 @@ def lire_etat_global() -> Dict[str, Any]:
     maintenant = dt.now(tz=timezone.utc).timestamp()
     return {"Installation":{"Energies":repartiteur.etat_energie,compteur.nom:compteur.lire_etat(),onduleur.nom:onduleur.lire_etat(),suivi_meteo.nom:suivi_meteo.lire_etat(int(maintenant))},
         "Equipements":repartiteur.lire_etat()}
+
+@rest.get("/configuration/toutes")
+def lire_configurations() -> Dict[str,Dict[str,Dict[str,str]]]:
+    return configuration
+
+@rest.put("/configuration/valeur")
+def changer_valeur(donnee:Dict[str, str]):
+    categorie = donnee['categorie']
+    element = donnee['element']
+    valeur = donnee['valeur']
+    configuration.changer_valeur(categorie, element, valeur)
+    match categorie:
+        case 'compteur':
+            compteur.changer_valeur(element, valeur)
+            repartiteur.changer_valeur_composant(categorie, element, valeur)
+        case 'onduleur':
+            onduleur.changer_valeur(element, valeur)
+            repartiteur.changer_valeur_composant(categorie, element, valeur)
+        case 'meteo':
+            suivi_meteo.changer_valeur(element, valeur)
+        case 'installation':
+            suivi_meteo.changer_valeur(element, valeur)
+            repartiteur.changer_valeur_composant(categorie, element, valeur)
+        case 'consommation de fond' | 'ariston' | 'wattpilot':
+            repartiteur.changer_valeur_composant(categorie, element, valeur)
+
 
 if __name__ == "__main__":
     # Définir le répertoire de travail
