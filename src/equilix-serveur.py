@@ -17,15 +17,15 @@ from queue import Queue, Empty
 from threading import Thread, Semaphore, Event
 from typing import Any, List, Dict
 
-import yaml
-from aiohttp import SocketTimeoutError
-from fastapi import FastAPI
 import ariston
 import openmeteo_requests
 import requests_cache
 import uvicorn
+import yaml
+from aiohttp import SocketTimeoutError
 from ariston.const import LuxPlantMode
 from dateutil import tz
+from fastapi import FastAPI
 from openmeteo_requests import OpenMeteoRequestsError
 from retry_requests import retry
 from sunspec2.modbus.client import SunSpecModbusClientDeviceTCP
@@ -1139,16 +1139,20 @@ class EquipementAriston(EquipementToutOuRien):
         """
         self.semaphore.acquire()
         if len(self.planifications) > 0 :
+            # Récupérer la temperature planifiée
             periode = datation % SecondesParJour // SecondesParQuartHeure * SecondesParQuartHeure
             ecart_temperature = self.planifications[periode].ecart_consigne
             temperature_jour = self.temperature_min - ecart_temperature
             if temperature_jour > self.temperature_max:
                 temperature_jour = self.temperature_max
+            # Détecter les changements de température planifiée
             if ecart_temperature < 0.0 and temperature_jour != self.temperature_jour:
                 self.temperature_jour = temperature_jour
                 logger.info(f"{__class__.__name__} : nouvelle consigne: {self.temperature_jour}°C")
-                if self.temperature_jour != self.temperature_consigne and self.temperature_consigne > self.temperature_min:
-                    action = Equipement.Action('temperature_consigne',temperature_jour)
+                # Transmettre la nouvelle consigne de température
+                if self.temperature_jour != self.temperature_consigne and self.temperature_jour > self.temperature_min:
+                    self.datation_consigne = datation
+                    action = Equipement.Action('temperature_consigne', self.temperature_jour)
                     self.queue.put(action)
         self.semaphore.release()
         return self.demande_energie
@@ -1326,7 +1330,7 @@ class EquipementAriston(EquipementToutOuRien):
                     self.temperature_eau = copy.deepcopy(self.equipt.water_heater_current_temperature)
                     en_fonctionnement = copy.deepcopy(self.equipt.is_heating)
                     self.temperature_consigne = copy.deepcopy(self.equipt.water_heater_target_temperature)
-                    if not en_fonctionnement == self.en_fonctionnement:
+                    if en_fonctionnement != self.en_fonctionnement:
                         self.en_fonctionnement = en_fonctionnement
                         logger.info(f"{__class__.__name__} : en fonction = {self.en_fonctionnement}, température = {self.temperature_eau}°C")
                     if self.en_fonctionnement:

@@ -1,4 +1,4 @@
-yYAML==6.0.3
+PyYAML==6.0.3
 aiohttp==3.14.1
 ariston==0.19.9
 fastapi==0.139.0
