@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import time
 from abc import abstractmethod
+from collections import UserDict
 from configparser import ConfigParser
 from dataclasses import dataclass, asdict
 from datetime import datetime as dt, timezone, timedelta
@@ -213,7 +214,7 @@ class TacheFile(TacheArretable):
         self.queue.shutdown()
 
 
-class Configuration(Dict[str,Dict[str,Dict[str,str]]]):
+class Configuration(UserDict):
     """Configuration du pilotage des équipements en domotique"""
 
     def __init__(self,chemin_config):
@@ -1170,7 +1171,6 @@ class EquipementAriston(EquipementToutOuRien):
         if self.puissance_utilisee > puissance:
             if self.en_fonctionnement:
                 self.puissance_utilisee = 0.0
-                self.en_fonctionnement = False
         # Détecter le lancement de la chauffe
         else:
             if not self.en_fonctionnement and datation - self.datation_consigne >= self.periode_suivi:
@@ -2309,7 +2309,7 @@ def lire_etat_global() -> Dict[str, Any]:
         "Equipements":repartiteur.lire_etat()}
 
 @rest.get("/configuration/toutes")
-def lire_configurations() -> Dict[str,Dict[str,Dict[str,str]]]:
+def lire_configurations() -> Dict[str,Dict[str,Dict[str,Any]]]:
     return configuration
 
 @rest.put("/configuration/valeur")
