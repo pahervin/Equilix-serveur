@@ -16,6 +16,7 @@ from math import floor
 from operator import attrgetter
 from queue import Queue, Empty
 from threading import Thread, Semaphore, Event
+from tkinter.constants import VERTICAL
 from typing import Any, List, Dict
 
 import ariston
@@ -33,6 +34,12 @@ from sunspec2.modbus.client import SunSpecModbusClientDeviceTCP
 from sunspec2.modbus.modbus import ModbusClientError
 from wattpilot_api import Wattpilot, LoadMode, CarStatus, AuthenticationError, ConnectionError as WpConnectionError, \
     CommandError
+
+VERTICAL = 90
+LATITUDE_MAX = 90.0
+LATITUDE_MIN = -90.0
+LONGITUDE_MIN = -180
+LONGITUDE_MAX = 180
 
 SecondesParHeure:int = 3600
 QuartHeureParHeure:int = 4
@@ -256,11 +263,13 @@ class SuiviCompteur(SuiviPeriodique):
 
     def __init__(self):
         super().__init__()
+        # Elements de configuration
         self.nom:str = ""
         self.adresse_ip:str = "127.0.0.1"
         self.port:int = 502
         self.modbus_id:int = 1
         self.puissance_max:float = 0.0
+        # Attributs de fonctionnement
         self.semaphore = Semaphore()
         self.client_sunspec:SunSpecModbusClientDeviceTCP|None = None
         self.compteur = None
@@ -273,13 +282,8 @@ class SuiviCompteur(SuiviPeriodique):
         for cle in ["nom","adresse_ip","port_ip","modbus_id","puissance","periode_suivi"]:
             if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        self.nom = valeurs["nom"]
-        self.adresse_ip = valeurs["adresse_ip"]
-        self.port = int(valeurs["port_ip"])
-        self.modbus_id = int(valeurs["modbus_id"])
-        self.puissance_max = float(valeurs["puissance"])
-        self.etat = {"Puissance installée":f"{round(self.puissance_max)} W"}
-        self.periode = int(valeurs["periode_suivi"])
+        for element,valeur_str in valeurs.items():
+            self.changer_valeur(element, valeur_str)
         self.client_sunspec = SunSpecModbusClientDeviceTCP(self.modbus_id, self.adresse_ip, self.port)
         self.semaphore.acquire()
         self.client_sunspec.scan()
@@ -287,8 +291,22 @@ class SuiviCompteur(SuiviPeriodique):
         self.semaphore.release()
         logger.info(f"Compteur configuré")
 
-    def changer_valeur(self, element, valeur):
-        pass
+    def changer_valeur(self, element, valeur_str) -> str|None:
+        match element:
+            case "nom":
+                self.nom = valeur_str
+            case "adresse_ip":
+                self.adresse_ip = valeur_str
+            case "port_ip":
+                self.port = int(valeur_str)
+            case "modbus_id":
+                self.modbus_id = int(valeur_str)
+            case "puissance":
+                self.puissance_max = float(valeur_str)
+                self.etat = {"Puissance installée":f"{round(self.puissance_max)} W"}
+            case "periode_suivi":
+                self.periode = int(valeur_str)
+        return None
 
     def run(self) -> None:
         logger.info("Lancement de la tache de suivi du compteur")
@@ -375,13 +393,8 @@ class SuiviOnduleur(SuiviPeriodique):
         for cle in ["nom","adresse_ip","port_ip","modbus_id","puissance","periode_suivi"]:
             if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        self.nom = valeurs["nom"]
-        self.adresse_ip = valeurs["adresse_ip"]
-        self.port = int(valeurs["port_ip"])
-        self.modbus_id = int(valeurs["modbus_id"])
-        self.puissance_max = float(valeurs["puissance"])
-        self.periode = int(valeurs["periode_suivi"])
-        self.etat = {"Puissance installée":f"{round(self.puissance_max)} W"}
+        for element,valeur_str in valeurs.items():
+            self.changer_valeur(element, valeur_str)
         self.client_sunspec = SunSpecModbusClientDeviceTCP(self.modbus_id, self.adresse_ip, self.port)
         self.semaphore.acquire()
         self.client_sunspec.scan()
@@ -398,8 +411,23 @@ class SuiviOnduleur(SuiviPeriodique):
         self.semaphore.release()
         logger.info(f"Onduleur configuré")
 
-    def changer_valeur(self, element, valeur):
-        pass
+    def changer_valeur(self, element, valeur_str):
+        reponse = None
+        match element:
+            case "nom":
+                self.nom = valeur_str
+            case "adresse_ip":
+                self.adresse_ip = valeur_str
+            case "port_ip":
+                self.port = int(valeur_str)
+            case "modbus_id":
+                self.modbus_id = int(valeur_str)
+            case "puissance":
+                self.puissance_max = float(valeur_str)
+                self.etat = {"Puissance installée":f"{round(self.puissance_max)} W"}
+            case "periode_suivi":
+                self.periode = int(valeur_str)
+        return reponse
 
     def run(self) -> None:
         logger.info("Lancement de la tache de suivi de l'onduleur")
@@ -463,6 +491,7 @@ class SuiviMeteo(SuiviPeriodique):
      """
     def __init__(self):
         super().__init__(SecondesParHeure)
+        # Elements de configuration
         self.nom:str = ""
         self.url = ""
         self.duree_calcul = 0
@@ -470,7 +499,7 @@ class SuiviMeteo(SuiviPeriodique):
         self.longitude = 0.0
         self.inclinaison = 0
         self.azimuth = 0
-
+        # Attribut de fonctionnement
         cache_session = requests_cache.CachedSession('.cache', expire_after=900)
         retry_session = retry(cache_session, retries=0, backoff_factor=0.2)
         self.openmeteo = openmeteo_requests.Client(session=retry_session)
@@ -483,10 +512,8 @@ class SuiviMeteo(SuiviPeriodique):
         for cle in ["nom","url","duree_calcul"]:
             if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        self.nom = valeurs["nom"]
-        self.url = valeurs["url"]
-        # Temps de calcul de prévisions météo sur OpenMeteo
-        self.duree_calcul = int(valeurs["duree_calcul"])
+        for element,valeur_str in valeurs.items():
+            self.changer_valeur(element, valeur_str)
 
     def definir_installation(self, configurations:Dict[str,Dict[str,str]]) -> None:
         """
@@ -498,19 +525,49 @@ class SuiviMeteo(SuiviPeriodique):
         for cle in ["latitude","longitude","inclinaison","azimuth"]:
             if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        for entree,valeur in valeurs.items():
-            match entree:
-                case "latitude":
-                    self.latitude = float(valeur)
-                case "longitude":
-                    self.longitude = float(valeur)
-                case "inclinaison":
-                    self.inclinaison = int(valeur)
-                case "azimuth":
-                    self.azimuth = int(valeur)
+        for element,valeur_str in valeurs.items():
+            self.changer_valeur_installation(element, valeur_str)
 
-    def changer_valeur(self, element, valeur):
-        pass
+    def changer_valeur(self, element, valeur_str) -> str|None:
+        reponse = None
+        match element:
+            case "nom":
+                self.nom = valeur_str
+            case "url":
+                self.url = valeur_str
+            case "duree_calcul":
+                # Temps de calcul de prévisions météo sur OpenMeteo
+                self.duree_calcul = int(valeur_str)
+        return reponse
+
+    def changer_valeur_installation(self, element, valeur_str) -> str | None:
+        reponse = None
+        match element:
+            case "latitude":
+                valeur = float(valeur_str)
+                if LATITUDE_MIN < valeur < LATITUDE_MAX:
+                    self.latitude = valeur
+                else:
+                    reponse = f'La latitude doit être comprise entre {LATITUDE_MIN}° et {LATITUDE_MAX}°'
+            case "longitude":
+                valeur = float(valeur_str)
+                if LONGITUDE_MIN < valeur < LONGITUDE_MAX:
+                    self.longitude = valeur
+                else:
+                    reponse = f'La longitude doit être comprise entre {LONGITUDE_MIN}° et {LONGITUDE_MAX}°'
+            case "inclinaison":
+                valeur = int(valeur_str)
+                if 0 < valeur < VERTICAL:
+                    self.inclinaison = valeur
+                else:
+                    reponse = f"L'inclinaison doit être comprise entre 0 et {VERTICAL}°"
+            case "azimuth":
+                valeur = int(valeur_str)
+                if -180 < valeur < 180:
+                    self.azimuth = valeur
+                else:
+                    reponse = f"L'azimuth doit être comprise entre -180 et +180°"
+        return reponse
 
     def lire_previsions(self, heure_prevision) -> List[Prevision]:
         """
@@ -975,12 +1032,21 @@ class EquipementsNonPilotes(Equipement):
         for cle in ["nom","puissance","priorite"]:
             if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        self.nom = valeurs["nom"]
-        self.puissance_max = float(valeurs["puissance"])
-        self.priorite = int(valeurs["priorite"])
-        self.puissance_utilisee = float(self.puissance_max)
-        self.demande_energie = self.puissance_max * HeuresParJour
-        self.etat["Consommation de fond"] = f"{round(self.puissance_max)} W"
+        for element,valeur_str in valeurs.items():
+            self.changer_valeur(element, valeur_str)
+
+    def changer_valeur(self, element, valeur_str) -> str|None:
+        match element:
+            case "nom":
+                self.nom = valeur_str
+            case "puissance":
+                self.puissance_max = float(valeur_str)
+                self.puissance_utilisee = self.puissance_max
+                self.demande_energie = self.puissance_max * HeuresParJour
+                self.etat["Consommation de fond"] = f"{round(self.puissance_max)} W"
+            case "priorite":
+                self.priorite = int(valeur_str)
+        return None
 
     def estimer_demande(self, datation:int|None) -> float:
         return self.demande_energie
@@ -1081,6 +1147,17 @@ class EquipementAriston(EquipementToutOuRien):
     def __init__(self, stockage: Stockage) -> None:
         super().__init__(2)
         self.semaphore = Semaphore()
+        # Elements de configuration
+        self.capacite:float = 0.0
+        self.puissance_max:float = 0.0
+        self.temperature_max:float = 0.0
+        self.temperature_min:float = 0.0
+        self.temperature_jour = 0.0
+        self.periode_suivi:int = 0
+        self.marge_activation:float = 0.0
+        self.periode_analyse = 0
+        self.priorite = 0
+        # Attributs de fonctionnement
         self.temperature_eau:float = 0.0
         self.temperature_consigne : float = 0.0
         self.datation_consigne:int = 0
@@ -1094,17 +1171,37 @@ class EquipementAriston(EquipementToutOuRien):
         for cle in ["nom","capacite","puissance","temperature_max","temperature_min","periode_suivi","marge_activation","periode_analyse","priorite"]:
             if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        self.nom:str = valeurs["nom"]
-        self.capacite:float = float(valeurs["capacite"])
-        self.puissance_max:float = float(valeurs["puissance"])
-        self.temperature_max:float = float(valeurs["temperature_max"])
-        self.temperature_min:float = float(valeurs["temperature_min"])
-        self.temperature_jour = float(valeurs["temperature_min"])
-        self.periode_suivi:int = int(valeurs["periode_suivi"])
-        self.marge_activation:float = float(valeurs["marge_activation"])
-        self.periode_analyse = int(valeurs["periode_analyse"])
-        self.priorite = int(valeurs["priorite"])
-        self.puissance_demarrage = self.puissance_max * (1 + self.marge_activation / 100.0)
+        for element,valeur_str in valeurs.items():
+            self.changer_valeur(element, valeur_str)
+
+    def changer_valeur(self, element, valeur_str) -> str|None:
+        match element:
+            case "nom":
+                self.nom = valeur_str
+            case "capacite":
+                self.capacite = float(valeur_str)
+            case "puissance":
+                self.puissance_max = float(valeur_str)
+                self.changer_puissance_demarrage()
+            case "temperature_max":
+                self.temperature_max = float(valeur_str)
+            case "temperature_min":
+                self.temperature_min = float(valeur_str)
+                self.temperature_jour = self.temperature_min
+            case "periode_suivi":
+                self.periode_suivi = int(valeur_str)
+            case "marge_activation":
+                self.marge_activation = float(valeur_str)
+                self.changer_puissance_demarrage()
+            case "periode_analyse":
+                self.periode_analyse = int(valeur_str)
+            case "priorite":
+                self.priorite = int(valeur_str)
+        return None
+
+    def changer_puissance_demarrage(self):
+        if self.puissance_max and self.marge_activation:
+            self.puissance_demarrage = self.puissance_max * (1 + self.marge_activation / 100.0)
 
     def acceder(self, acces:Dict[str,str]) -> None:
         logger.info(f"Accès à l'équipement Ariston")
@@ -1422,11 +1519,22 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
         for cle in ["nom","valeurs_courant","priorite"]:
             if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
+        for element,valeur_str in valeurs.items():
+            self.changer_valeur(element, valeur_str)
         self.nom = valeurs["nom"]
-        valeurs_courant = ast.literal_eval(valeurs["valeurs_courant"])
-        self.niveaux_puissances = [float(courant_str)*TensionSecteur for courant_str in valeurs_courant]
-        self.puissance_max = max(self.niveaux_puissances)
         self.priorite = int(valeurs["priorite"])
+
+    def changer_valeur(self, element, valeur_str) -> str|None:
+        match element:
+            case "nom":
+                self.nom = valeur_str
+            case "valeurs_courant":
+                valeurs_courant = ast.literal_eval(valeur_str)
+                self.niveaux_puissances = [float(courant_str)*TensionSecteur for courant_str in valeurs_courant]
+                self.puissance_max = max(self.niveaux_puissances)
+            case "priorite":
+                self.priorite = int(valeur_str)
+        return None
 
     def acceder(self, acces:Dict[str,Any]) -> None:
         logger.info(f"Accès à l'équipement Wattpilot Flex")
@@ -1650,6 +1758,7 @@ class Repartiteur(TacheFile):
     def __init__(self, stockage:Stockage):
         super().__init__(0)
         self.stockage = stockage
+        # Elements de configuration
         self.nb_panneaux = 0.0
         self.surface_panneau = 0.0
         self.rendement_panneau = 0.0
@@ -1665,6 +1774,7 @@ class Repartiteur(TacheFile):
         self.seuil_solaire_seul = 0.0
         self.heures_creuses = []
         self.liste_equipements = ""
+        # Attributs de fonctionnement
         self.equipements = []
         self.puissance_installee:float = 0.0
         self.irradiance_moyenne :float = 0.0
@@ -1682,42 +1792,126 @@ class Repartiteur(TacheFile):
         for cle in ["nb_panneaux","surface_panneau","rendement_panneau","puissance_crete", "seuil_solaire_seul","equipements"]:
             if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        for entree,valeur in valeurs.items():
-            match entree:
-                case "nb_panneaux":
-                    self.nb_panneaux = int(valeur)
-                case "surface_panneau":
-                    self.surface_panneau = float(valeur)
-                case "rendement_panneau":
-                    self.rendement_panneau = float(valeur)
-                case "puissance_crete":
-                    self.puissance_crete = float(valeur)
-                case "seuil_solaire_seul":
-                    self.seuil_solaire_seul = float(valeur)
-                case "equipements":
-                    self.liste_equipements = valeur
-        self.rendement_surface = self.nb_panneaux * self.surface_panneau * self.rendement_panneau
+        for element,valeur_str in valeurs.items():
+            self.changer_valeur(element, valeur_str)
 
-    def changer_valeur_composant(self, categorie, element, valeur):
-        pass
+    def changer_valeur(self, element, valeur_str) -> str | None:
+        reponse = None
+        match element:
+            case "nb_panneaux":
+                valeur = int(valeur_str)
+                self.nb_panneaux = valeur
+                self.changer_rendement_surface()
+            case "surface_panneau":
+                valeur = float(valeur_str)
+                self.surface_panneau = valeur
+                self.changer_rendement_surface()
+            case "rendement_panneau":
+                valeur = float(valeur_str)
+                if 0 < valeur < 1.0:
+                    self.rendement_panneau = valeur
+                    self.changer_rendement_surface()
+                else:
+                    reponse = f"Le rendement des panneau doit être compris entre 0.0 et 1.0"
+            case "puissance_crete":
+                valeur = int(valeur_str)
+                self.puissance_crete = valeur
+            case "seuil_solaire_seul":
+                valeur = float(valeur_str)
+                if 0.0 < valeur <= 100.0:
+                    self.seuil_solaire_seul = valeur
+                    self.changer_rentabilite_heures_creuses()
+                else:
+                    reponse = f"Le seuil doit être compris entre 0.0 et 100.0%"
+            case "equipements":
+                self.liste_equipements = valeur_str
+        return reponse
+
+    def changer_rendement_surface(self ):
+        if self.nb_panneaux and self.surface_panneau and self.rendement_panneau:
+            self.rendement_surface = self.nb_panneaux * self.surface_panneau * self.rendement_panneau
+
+    def changer_valeur_composant(self, composant, element, valeur_str) -> str | None:
+        reponse = None
+        match composant:
+            case "compteur":
+                match element:
+                    case "puissance":
+                        valeur = float(valeur_str)
+                        self.puissance_abonnement = valeur
+                    case "tarif_heures_creuses":
+                        valeur = float(valeur_str)
+                        self.tarif_heures_creuses = valeur
+                        self.changer_rentabilite_heures_creuses()
+                    case "tarif_heures_pleines":
+                        valeur = float(valeur_str)
+                        self.tarif_heures_pleines = valeur
+                    case "tarif_rachat":
+                        valeur = float(valeur_str)
+                        self.tarif_rachat = valeur
+                        self.changer_rentabilite_heures_creuses()
+                    case "heures_creuses":
+                        reponse = self.changer_heures_creuses(valeur_str)
+            case "onduleur":
+                match element:
+                    case "puissance":
+                        valeur = float(valeur_str)
+                        self.puissance_onduleur = valeur
+                    case "rendement":
+                        valeur = float(valeur_str)
+                        if 0.0 < valeur <= 1.0:
+                            self.rendement_onduleur = valeur
+                            self.changer_rentabilite_heures_creuses()
+                        else:
+                            reponse = f"Le seuil doit être compris entre 0.0 et 1.0"
+                    case "consommation":
+                        valeur = float(valeur_str)
+                        self.consommation_onduleur = valeur
+        return reponse
+
+    def changer_rentabilite_heures_creuses(self):
+        if self.tarif_rachat and self.tarif_heures_creuses and self.seuil_solaire_seul:
+            self.heures_creuses_rentables:bool = (self.tarif_rachat / self.tarif_heures_creuses) > self.seuil_solaire_seul/100.0
+
+    def changer_heures_creuses(self, valeur_str:str) -> str | None:
+        reponse = None
+        heures_creuses = []
+        heures_creuses_str = ast.literal_eval(valeur_str)
+        for periode_str in heures_creuses_str:
+            periode:List[int] = []
+            for horaire_str in periode_str:
+                horaire = time.strptime(horaire_str, "%H:%M")
+                periode.append(horaire.tm_hour * SecondesParHeure + horaire.tm_min * SecondesParMinute)
+            heures_creuses.append(periode)
+        periode_precedente = None
+        for periode in heures_creuses:
+            if periode_precedente and periode_precedente[1] > periode[0] :
+                reponse = f"Les périodes d'heures creuses ne doivent pas se chevaucher"
+                break
+            periode_precedente = periode
+        if not reponse:
+            self.heures_creuses = heures_creuses
+        return reponse
+
+    def changer_valeur_equipement(self, nom_equipement, element:str, valeur_str:str) -> str | None:
+        for equipement in self.equipements:
+            if isinstance(equipement, EquipementsNonPilotes) and nom_equipement == "consommation de fond":
+                equipement.changer_valeur(element, valeur_str)
+                break
+            elif isinstance(equipement, EquipementAriston) and nom_equipement == "ariston":
+                equipement.changer_valeur(element, valeur_str)
+                break
+            elif isinstance(equipement, EquipementWattpilotFlex) and nom_equipement == "wattpilot":
+                equipement.changer_valeur(element, valeur_str)
+                break
 
     def ajouter_compteur(self, configurations:Dict[str,Dict[str,str]]) -> None:
         valeurs = {cle: configuration['valeur'] for (cle, configuration) in configurations.items()}
         for cle in ["puissance","tarif_heures_creuses", "tarif_heures_pleines", "tarif_rachat", "heures_creuses"]:
             if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        self.puissance_abonnement = float(valeurs["puissance"])
-        self.tarif_heures_creuses = float(valeurs["tarif_heures_creuses"])
-        self.tarif_heures_pleines = float(valeurs["tarif_heures_pleines"])
-        self.tarif_rachat = float(valeurs["tarif_rachat"])
-        self.heures_creuses:List[List[int]] = []
-        heures_creuses = ast.literal_eval(valeurs["heures_creuses"])
-        for periode_str in heures_creuses:
-            periode:List[int] = []
-            for horaire_str in periode_str:
-                horaire = time.strptime(horaire_str, "%H:%M")
-                periode.append(horaire.tm_hour * SecondesParHeure + horaire.tm_min * SecondesParMinute)
-            self.heures_creuses.append(periode)
+        for element,valeur_str in valeurs.items():
+            self.changer_valeur_composant("compteur", element, valeur_str)
         self.heures_creuses_rentables:bool = (self.tarif_rachat / self.tarif_heures_creuses) > self.seuil_solaire_seul
 
     def ajouter_onduleur(self, configurations:Dict[str,Dict[str,str]]) -> None:
@@ -1725,14 +1919,8 @@ class Repartiteur(TacheFile):
         for cle in ["puissance","rendement","consommation"]:
             if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
-        for entree,valeur in valeurs.items():
-            match entree:
-                case "puissance":
-                    self.puissance_onduleur = float(valeur)
-                case "rendement":
-                    self.rendement_onduleur = float(valeur)
-                case "consommation":
-                    self.consommation_onduleur = float(valeur)
+        for element,valeur_str in valeurs.items():
+            self.changer_valeur_composant("onduleur", element, valeur_str)
 
     def ajouter_equipements(self, configuration: Dict[str, Dict[str, str]], acces: Dict[str, Dict[str, str]], clients: List[TacheFile]) -> None:
         # Liste des équipements pilotés
@@ -2317,21 +2505,24 @@ def changer_valeur(donnee:Dict[str, str]):
     categorie = donnee['categorie']
     element = donnee['element']
     valeur = donnee['valeur']
-    configuration.changer_valeur(categorie, element, valeur)
+    logger.info(f"Modification de la configuration - {categorie}-{element} = {valeur}")
+    reponse = None
     match categorie:
         case 'compteur':
-            compteur.changer_valeur(element, valeur)
-            repartiteur.changer_valeur_composant(categorie, element, valeur)
+            reponse = compteur.changer_valeur(element, valeur)
+            reponse = repartiteur.changer_valeur_composant(categorie, element, valeur)
         case 'onduleur':
-            onduleur.changer_valeur(element, valeur)
-            repartiteur.changer_valeur_composant(categorie, element, valeur)
+            reponse = onduleur.changer_valeur(element, valeur)
+            reponse = repartiteur.changer_valeur_composant(categorie, element, valeur)
         case 'meteo':
-            suivi_meteo.changer_valeur(element, valeur)
+            reponse = suivi_meteo.changer_valeur(element, valeur)
         case 'installation':
-            suivi_meteo.changer_valeur(element, valeur)
+            reponse = suivi_meteo.changer_valeur_installation(element, valeur)
             repartiteur.changer_valeur_composant(categorie, element, valeur)
         case 'consommation de fond' | 'ariston' | 'wattpilot':
-            repartiteur.changer_valeur_composant(categorie, element, valeur)
+            reponse = repartiteur.changer_valeur_equipement(categorie, element, valeur)
+    if reponse:
+        configuration.changer_valeur(categorie, element, valeur)
 
 
 if __name__ == "__main__":
