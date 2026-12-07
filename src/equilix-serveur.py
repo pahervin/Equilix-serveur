@@ -32,8 +32,14 @@ from openmeteo_requests import OpenMeteoRequestsError
 from retry_requests import retry
 from sunspec2.modbus.client import SunSpecModbusClientDeviceTCP
 from sunspec2.modbus.modbus import ModbusClientError
-from wattpilot_api import Wattpilot, LoadMode, CarStatus, AuthenticationError, ConnectionError as WpConnectionError, \
+from wattpilot_api import (
+    Wattpilot,
+    LoadMode,
+    CarStatus,
+    AuthenticationError,
+    ConnectionError as WpConnectionError,
     CommandError
+)
 
 VERTICAL = 90
 LATITUDE_MAX = 90.0
@@ -624,7 +630,7 @@ class SuiviMeteo(SuiviPeriodique):
         try:
             while not self.arret.is_set():
                 maintenant = dt.now(tz=timezone.utc).timestamp()
-                logger.debug(f"Previsions - maintenant: {dt.fromtimestamp(maintenant).strftime('%Y-%m-%d %H:%M:%S')}")
+                logger.info(f"Previsions - maintenant: {dt.fromtimestamp(maintenant).strftime('%Y-%m-%d %H:%M:%S')}")
                 # Recupérer les prévisions au lancement
                 try:
                     previsions = self.lire_previsions(maintenant)
@@ -1489,9 +1495,17 @@ class EtatCable(Enum):
 
 
 class EquipementWattpilotFlex(EquipementMultiNiveaux):
+    _singleton = None
+    # Fonction de désabonnement à la 'callback' de Wattpilot
+    _liberer = None
+
+    def ___new___(cls):
+        if cls._singleton is None:
+            cls._singleton = super().___new___(cls)
+        return cls._singleton
 
     def __init__(self):
-        super().__init__(2)
+        super().__init__(4)
         self.semaphore = Semaphore()
         self.adresse_ip:str = ""
         self.password:str = ""
@@ -1615,26 +1629,27 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
                 break
         self.semaphore.release()
 
-    def sur_changement(self, propriete, valeur):
+    def sur_changement(propriete, valeur):
         # self.semaphore.acquire()
         if propriete in ('alw','amp','car','err','lck','fbuf_pAcTotal'):
             logger.info(f"Wattpilot - changement - {propriete}={valeur}")
-        match propriete:
-            case 'alw':
-                self.charge_autorisee = bool(valeur)
-            case 'amp':
-                self.courant = int(valeur)
-            case 'car':
-                self.etat_charge = CarStatus(valeur)
-            case 'lck':
-                self.etat_cable = EtatCable(valeur)
-            case 'err':
-                self.erreur = valeur
-            case 'fbuf_pAcTotal':
-                if valeur:
-                    self.puissance_utilisee = float(valeur)
-                else:
-                    self.puissance_utilisee = 0.0
+        if EquipementWattpilotFlex._singleton:
+            match propriete:
+                case 'alw':
+                    EquipementWattpilotFlex._singleton.charge_autorisee = bool(valeur)
+                case 'amp':
+                    EquipementWattpilotFlex._singleton.courant = int(valeur)
+                case 'car':
+                    EquipementWattpilotFlex._singleton.etat_charge = CarStatus(valeur)
+                case 'lck':
+                    EquipementWattpilotFlex._singleton.etat_cable = EtatCable(valeur)
+                case 'err':
+                    EquipementWattpilotFlex._singleton.erreur = valeur
+                case 'fbuf_pAcTotal':
+                    if valeur:
+                        EquipementWattpilotFlex._singleton.puissance_utilisee = float(valeur)*WattsParKiloWatt
+                    else:
+                        EquipementWattpilotFlex._singleton.puissance_utilisee = 0.0
         # if self.equipement.mode:
         #     self.mode = LoadMode(self.equipement.mode)
         # self.info = DeviceInfo(self.equipement.)
@@ -1688,7 +1703,7 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
         asyncio.set_event_loop(self._boucle)
         try:
             self._boucle.run_until_complete(self._connecter())
-            # self.equipement.on_property_change(self.sur_changement())
+            EquipementWattpilotFlex._liberer = self.equipement.on_property_change(EquipementWattpilotFlex.sur_changement)
             while not self.arret.is_set():
                 try:
                     action = self.queue.get()
@@ -1717,6 +1732,7 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
             self._boucle.run_until_complete(self._changer_mode(LoadMode.ECO))
             self._boucle.run_until_complete(self._deconnecter())
             self._boucle.close()
+            EquipementWattpilotFlex._liberer()
             logger.info(f"Equipement Wattpilot Flex - déconnecté")
 
     def lire_etat(self) -> Dict[str, str]:
