@@ -1,345 +1,340 @@
 onduleur:
   nom:
     valeur: Onduleur
-    info: "Nom affiché de l'onduleur"
+    info: Nom affiché de l'onduleur
     type: text
-    modifiable: False
+    modifiable: false
   adresse_ip:
     valeur: 192.168.1.25
-    info: "Adresse TCP/IP de connexion à l'onduleur"
+    info: Adresse TCP/IP de connexion à l'onduleur
     type: text
-    format: '(?P<octet>(25[0-5])|(2[0-4]\d)|(1?\d{,2}))(\.(?P=octet)){3}'
-    modifiable: False
+    format: (?P<octet>(25[0-5])|(2[0-4]\d)|(1?\d{,2}))(\.(?P=octet)){3}
+    modifiable: false
   port_ip:
     valeur: 502
-    info: "Port TCP/IP de connexion à l'onduleur"
+    info: Port TCP/IP de connexion à l'onduleur
     type: number
     format: '[1-9]\d+'
-    modifiable: False
+    modifiable: false
   modbus_id:
     valeur: 1
-    info: "Identifiant Modbus de connexion à l'onduleur"
+    info: Identifiant Modbus de connexion à l'onduleur
     type: number
-    format: '\d+'
-    modifiable: False
+    format: \d+
+    modifiable: false
   puissance:
     valeur: 6000.0
     unite: W
-    info: "Puissance nominale de l'onduleur"
+    info: Puissance nominale de l'onduleur
     type: number
     format: '[1-9]\d*\.?\d+'
     modele: 6000.0
-    modifiable: True
+    modifiable: true
   rendement:
     valeur: 0.95
-    info: "Rendement de la conversion l'énergie photovoltaïque en courant alternatif"
+    info: Rendement de la conversion l'énergie photovoltaïque en courant alternatif
     type: number
-    format: '0.\d+'
+    format: 0.\d+
     modele: 0.95
-    modifiable: True
+    modifiable: true
   consommation:
     valeur: 350
     unite: W
-    info: "Puissance maximale de fonctionnement de l'onduleur, en watt"
+    info: Puissance maximale de fonctionnement de l'onduleur, en watt
     type: number
     format: '[1-9]\d*'
     modele: 320
-    modifiable: True
+    modifiable: true
   periode_suivi:
     valeur: 10
     unite: s
-    info: "Période de scrutation de l'onduleur"
+    info: Période de scrutation de l'onduleur
     type: number
     format: '[1-9]\d*'
     modele: 10
-    modifiable: False
-
+    modifiable: false
 compteur:
   nom:
     valeur: Abonnement
-    info: "Nom affiché du compteur"
+    info: Nom affiché du compteur
     type: text
-    modifiable: False
+    modifiable: false
   adresse_ip:
     valeur: 192.168.1.25
-    info: "Adresse TCP/IP de connexion au compteur"
+    info: Adresse TCP/IP de connexion au compteur
     type: text
-    format: '(?P<octet>(25[0-5])|(2[0-4]\d)|(1?\d{,2}))(\.(?P=octet)){3}'
-    modifiable: False
+    format: (?P<octet>(25[0-5])|(2[0-4]\d)|(1?\d{,2}))(\.(?P=octet)){3}
+    modifiable: false
   port_ip:
     valeur: 502
-    info: "Port TCP/IP de connexion au compteur"
+    info: Port TCP/IP de connexion au compteur
     type: number
     format: '[1-9]\d*'
-    modifiable: False
+    modifiable: false
   modbus_id:
     valeur: 200
-    info: "Identifiant Modbus de connexion au compteur"
+    info: Identifiant Modbus de connexion au compteur
     type: number
     format: '[1-9]\d*'
-    modifiable: False
+    modifiable: false
   puissance:
     valeur: 6000.0
     unite: W
-    info: "Puissance de l'abonnement au réseau électrique"
+    info: Puissance de l'abonnement au réseau électrique
     type: number
     format: '[1-9]\d*\.?\d+'
     modele: 6000.0
-    modifiable: True
+    modifiable: true
   tarif_heures_creuses:
     valeur: 0.1402
     unite: €
-    info: "Tarif de l'abonnement au réseau électrique, en heures creuses"
+    info: Tarif de l'abonnement au réseau électrique, en heures creuses
     type: number
-    format: '0\.\d+'
+    format: 0\.\d+
     modele: 0.1402
-    modifiable: True
+    modifiable: true
   tarif_heures_pleines:
     valeur: 0.2436
     unite: €
-    info: "Tarif de l'abonnement au réseau électrique, en heures pleines"
+    info: Tarif de l'abonnement au réseau électrique, en heures pleines
     type: number
-    format: '0\.\d+'
-    modifiable: True
+    format: 0\.\d+
+    modifiable: true
   tarif_rachat:
-    valeur: 0.1269
+    valeur: '0.1268'
     unite: €
-    info: "Tarif de rachat de l'énergie photovoltaïque produite"
+    info: Tarif de rachat de l'énergie photovoltaïque produite
     type: number
-    format: '0\.\d+'
+    format: 0\.\d+
     modele: 0.1269
-    modifiable: True
+    modifiable: true
   heures_creuses:
-    valeur: "[('00:04','06:04'),('12:34','14:34')]"
-    info: "Plages horaires des heures creuses"
+    valeur: '[("00:04","06:04"),("12:34","14:34")]'
+    info: Plages horaires des heures creuses
     type: text
-    format: '\[(?P<periode>\((?P<HHMM>''(2[0-3])|([01]\d):[0-5]\d''),(?P=HHMM)\)(,(?P=periode))*\]'
-    modele: "[('00:04','06:04'),('12:34','14:34'),...]"
-    modifiable: True
+    format: \[(?P<periode>\((?P<HHMM>"(2[0-3])|([01]\d):[0-5]\d"),(?P=HHMM)\)(,(?P=periode))*\]
+    modele: '[("00:04","06:04"),("12:34","14:34"),...]'
+    modifiable: true
   periode_suivi:
     valeur: 10
     unite: s
-    info: "Période de scrutation du compteur"
+    info: Période de scrutation du compteur
     type: number
     format: '[1-9]\d*'
     modele: 10
-    modifiable: False
-
+    modifiable: false
 meteo:
   nom:
     valeur: Prévision
-    info: "Nom affiché des prévisions météorologiques"
+    info: Nom affiché des prévisions météorologiques
     type: text
-    modifiable: False
+    modifiable: false
   url:
     valeur: https://api.open-meteo.com/v1/forecast
-    info: "URL de l'API des prévisions météorologiques"
+    info: URL de l'API des prévisions météorologiques
     type: url
-    modifiable: True
+    modifiable: true
   duree_calcul:
     valeur: 2700
     unite: s
-    info: "Durée de calcul des prévisions métérologiques avant mise à disposition sur l'API"
+    info: Durée de calcul des prévisions métérologiques avant mise à disposition sur
+      l'API
     type: number
     format: '[1-9]\d*'
     modele: 2700
-    modifiable: True
-
+    modifiable: true
 stockage:
   fichier_bdd:
-    valeur: "../donnees/equilix.db"
-    info: "Chemin du fichier de sauvegarde de la base de données du délesteur Equilix"
+    valeur: ../donnees/equilix.db
+    info: Chemin du fichier de sauvegarde de la base de données du délesteur Equilix
     type: text
-    modifiable: False
-
+    modifiable: false
 installation:
   nom:
     valeur: Maison
-    info: "Nom affiché de l'installation photovoltaïque"
+    info: Nom affiché de l'installation photovoltaïque
     type: text
-    modifiable: False
+    modifiable: false
   latitude:
     valeur: 48.44059
     unite: °
-    info: "Latitude de l'installation photovoltaïque (degré décimaux)"
+    info: Latitude de l'installation photovoltaïque (degré décimaux)
     type: number
     format: '[+-]?[1-9]\d*\.?\d+'
     modele: 48.44059
-    modifiable: True
+    modifiable: true
   longitude:
     valeur: -4.62259
     unite: °
-    info: "Longitude de l'installation photovoltaïque (degré décimaux)"
+    info: Longitude de l'installation photovoltaïque (degré décimaux)
     type: number
     format: '[+-]?[1-9]\d*\.?\d+'
     modele: -4.62259
-    modifiable: True
+    modifiable: true
   inclinaison:
     valeur: 44
     unite: °
-    info: "Inclinaison du champ photovoltaïque"
+    info: Inclinaison du champ photovoltaïque
     type: number
     format: '[1-9]\d*'
     modele: 44
-    modifiable: True
+    modifiable: true
   azimuth:
     valeur: -55
     unite: °
-    info: "Azimut par rapport au sud du champ photovoltaïque"
+    info: Azimut par rapport au sud du champ photovoltaïque
     type: number
     format: '[+-]?[1-9]\d*'
     modele: -55
-    modifiable: True
+    modifiable: true
   nb_panneaux:
     valeur: 20
-    info: "Nombre de panneaux du champ photovoltaïque"
+    info: Nombre de panneaux du champ photovoltaïque
     type: number
     format: '[1-9]\d*'
     modele: 20
-    modifiable: True
+    modifiable: true
   surface_panneau:
     valeur: 1.995
     unite: m2
-    info: "Surface unitaire d'un panneau photovoltaïque"
+    info: Surface unitaire d'un panneau photovoltaïque
     type: number
     format: '[1-9]\d*\.?\d+'
     modele: 1.995
-    modifiable: True
+    modifiable: true
   rendement_panneau:
     valeur: 0.225
-    info: "Rendement des panneaux photovoltaïques"
+    info: Rendement des panneaux photovoltaïques
     type: number
-    format: '0\.\d+'
-    modele: .225
-    modifiable: True
+    format: 0\.\d+
+    modele: 0.225
+    modifiable: true
   puissance_crete:
     valeur: 450.0
     unite: W
-    info:  "Puissance de crête d'un panneau photovoltaïque"
+    info: Puissance de crête d'un panneau photovoltaïque
     type: number
     format: '[1-9]\d*\.?\d+'
     modele: 450.0
-    modifiable: True
+    modifiable: true
   seuil_solaire_seul:
     valeur: 85
     unite: '%'
-    info: "Seuil de rentabilité du fonctionnement en solaire seul par rapport au ratio du tarif de rachat sur le tarif heures creuses"
+    info: Seuil de rentabilité du fonctionnement en solaire seul par rapport au ratio
+      du tarif de rachat sur le tarif heures creuses
     type: number
     format: '[1-9]\d*'
     modele: 85
-    modifiable: True
+    modifiable: true
   equipements:
-    valeur: "['consommation de fond','ariston','wattpilot']"
-    info: "Liste des équipements supervisés par le délesteur"
+    valeur: '["consommation de fond","ariston","wattpilot"]'
+    info: Liste des équipements supervisés par le délesteur
     type: text
-    modifiable: False
-
+    modifiable: false
 consommation de fond:
   nom:
-    valeur: "Equip. non-pilotés"
-    info: "Nom affiché des équipements électriques non-pilotés par le délesteur Equilix"
+    valeur: Equip. non-pilotés
+    info: Nom affiché des équipements électriques non-pilotés par le délesteur Equilix
     type: text
-    modifiable: False
+    modifiable: false
   puissance:
     valeur: 350.0
     unite: W
-    info: "Puissance de fond moyenne consommée par les équipements électriques non-piloté"
+    info: Puissance de fond moyenne consommée par les équipements électriques non-piloté
     type: number
     format: '[1-9]\d*\.?\d+'
     modele: 350.0
-    modifiable: True
+    modifiable: true
   priorite:
     valeur: 0
-    info: "Priorité du suivi de la consommation des équipements non-supervisés"
+    info: Priorité du suivi de la consommation des équipements non-supervisés
     type: number
     format: '0'
-    modifiable: False
-
+    modifiable: false
 ariston:
   nom:
     valeur: Chauffe-eau
-    info: "Nom affiché du chauffe-eau Ariston piloté par wifi"
+    info: Nom affiché du chauffe-eau Ariston piloté par wifi
     type: text
-    format: '.+'
-    modifiable: False
+    format: .+
+    modifiable: false
   capacite:
     valeur: 80.0
     unite: litre
-    info: "Capacité du chauffe-eau électrique"
+    info: Capacité du chauffe-eau électrique
     type: number
     format: '[1-9]\d*\.?\d+'
     modele: 80.0
-    modifiable: True
+    modifiable: true
   puissance:
     valeur: 1500.0
     unite: W
-    info: "Puissance nominale du chauffe-eau électrique"
+    info: Puissance nominale du chauffe-eau électrique
     type: number
     format: '[1-9]\d*\.?\d+'
     modele: 1500.0
-    modifiable: True
+    modifiable: true
   temperature_max:
     valeur: 60.0
     unite: °C
-    info: "Température maximale de l'eau chaude"
+    info: Température maximale de l'eau chaude
     type: number
     format: '[1-9]\d*\.?\d+'
     modele: 60.0
-    modifiable: True
+    modifiable: true
   temperature_min:
     valeur: 48.0
     unite: °C
-    info: "Température minimale de l'eau chaude"
+    info: Température minimale de l'eau chaude
     type: number
     format: '[1-9]\d*\.?\d+'
     modele: 48.0
-    modifiable: True
+    modifiable: true
   periode_suivi:
     valeur: 300
     unite: s
-    info: "Période de scrutation de l'état du chauffe-eau"
+    info: Période de scrutation de l'état du chauffe-eau
     type: number
     format: '[1-9]\d*'
-    modifiable: False
+    modifiable: false
   marge_activation:
     valeur: 5.0
     unite: '%'
-    info: "Pourcentage de puissance excédentaire disponible pour lancer la chauffe"
+    info: Pourcentage de puissance excédentaire disponible pour lancer la chauffe
     type: number
     format: '[1-9]\d*\.?\d+'
     modele: 5.0
-    modifiable: True
+    modifiable: true
   periode_analyse:
     valeur: 7
     unite: jours
-    info: "Nombre de jours analysés pour définir l'anticipation de la chauffe de l'eau"
+    info: Nombre de jours analysés pour définir l'anticipation de la chauffe de l'eau
     type: number
     format: '[1-9]\d*'
     modele: 7
-    modifiable: True
+    modifiable: true
   priorite:
     valeur: 1
-    info: "Priorité de la chauffe de l'eau"
+    info: Priorité de la chauffe de l'eau
     type: number
     format: '[1-9]'
-    modifiable: False
-
+    modifiable: false
 wattpilot:
   nom:
     valeur: Wattpilot
-    info: "Nom affiché de la borne de recharge Wattpilot Flex"
+    info: Nom affiché de la borne de recharge Wattpilot Flex
     type: text
-    modifiable: False
+    modifiable: false
   valeurs_courant:
-    valeur: "[6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25]"
-    info: "Liste des valeurs de courant de recharge"
+    valeur: '[6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25]'
+    info: Liste des valeurs de courant de recharge
     type: text
-    format: '\[\d+(, ?\d+)+\]'
-    modele: "[6,7,8,9,10,11,12,...]"
-    modifiable: True
+    format: \[\d+(, ?\d+)+\]
+    modele: '[6,7,8,9,10,11,12,...]'
+    modifiable: true
   priorite:
     valeur: 2
-    info: "Priorité de la recharge via la borne"
+    info: Priorité de la recharge via la borne
     type: number
     format: '[1-9]'
-    modifiable: False
+    modifiable: false

@@ -242,11 +242,8 @@ class Configuration(UserDict):
 
     def changer_valeur(self, categorie, element, valeur):
         self[categorie][element]['valeur'] = valeur
-        configurations:Dict[str,Dict[str,Dict[str,str]]] = {}
-        for categorie,configuration in self.items():
-            configurations[categorie] = configuration
         with open(self.chemin_config,'w',encoding='utf-8') as fichier:
-            yaml.safe_dump(configurations, fichier, allow_unicode=True, sort_keys=False)
+            yaml.safe_dump(self.data, fichier, allow_unicode=True, sort_keys=False)
 
 
 class Acces(Dict[str,Dict[str,str]]):
@@ -1839,42 +1836,43 @@ class Repartiteur(TacheFile):
         if self.nb_panneaux and self.surface_panneau and self.rendement_panneau:
             self.rendement_surface = self.nb_panneaux * self.surface_panneau * self.rendement_panneau
 
-    def changer_valeur_composant(self, composant, element, valeur_str) -> str | None:
+    def changer_valeur_compteur(self, element, valeur_str) -> str | None:
         reponse = None
-        match composant:
-            case "compteur":
-                match element:
-                    case "puissance":
-                        valeur = float(valeur_str)
-                        self.puissance_abonnement = valeur
-                    case "tarif_heures_creuses":
-                        valeur = float(valeur_str)
-                        self.tarif_heures_creuses = valeur
-                        self.changer_rentabilite_heures_creuses()
-                    case "tarif_heures_pleines":
-                        valeur = float(valeur_str)
-                        self.tarif_heures_pleines = valeur
-                    case "tarif_rachat":
-                        valeur = float(valeur_str)
-                        self.tarif_rachat = valeur
-                        self.changer_rentabilite_heures_creuses()
-                    case "heures_creuses":
-                        reponse = self.changer_heures_creuses(valeur_str)
-            case "onduleur":
-                match element:
-                    case "puissance":
-                        valeur = float(valeur_str)
-                        self.puissance_onduleur = valeur
-                    case "rendement":
-                        valeur = float(valeur_str)
-                        if 0.0 < valeur <= 1.0:
-                            self.rendement_onduleur = valeur
-                            self.changer_rentabilite_heures_creuses()
-                        else:
-                            reponse = f"Le seuil doit être compris entre 0.0 et 1.0"
-                    case "consommation":
-                        valeur = float(valeur_str)
-                        self.consommation_onduleur = valeur
+        match element:
+            case "puissance":
+                valeur = float(valeur_str)
+                self.puissance_abonnement = valeur
+            case "tarif_heures_creuses":
+                valeur = float(valeur_str)
+                self.tarif_heures_creuses = valeur
+                self.changer_rentabilite_heures_creuses()
+            case "tarif_heures_pleines":
+                valeur = float(valeur_str)
+                self.tarif_heures_pleines = valeur
+            case "tarif_rachat":
+                valeur = float(valeur_str)
+                self.tarif_rachat = valeur
+                self.changer_rentabilite_heures_creuses()
+            case "heures_creuses":
+                reponse = self.changer_heures_creuses(valeur_str)
+        return reponse
+
+    def changer_valeur_onduleur(self, element, valeur_str) -> str | None:
+        reponse = None
+        match element:
+            case "puissance":
+                valeur = float(valeur_str)
+                self.puissance_onduleur = valeur
+            case "rendement":
+                valeur = float(valeur_str)
+                if 0.0 < valeur <= 1.0:
+                    self.rendement_onduleur = valeur
+                    self.changer_rentabilite_heures_creuses()
+                else:
+                    reponse = f"Le seuil doit être compris entre 0.0 et 1.0"
+            case "consommation":
+                valeur = float(valeur_str)
+                self.consommation_onduleur = valeur
         return reponse
 
     def changer_rentabilite_heures_creuses(self):
@@ -1919,7 +1917,7 @@ class Repartiteur(TacheFile):
             if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
         for element,valeur_str in valeurs.items():
-            self.changer_valeur_composant("compteur", element, valeur_str)
+            self.changer_valeur_compteur(element, valeur_str)
         self.heures_creuses_rentables:bool = (self.tarif_rachat / self.tarif_heures_creuses) > self.seuil_solaire_seul
 
     def ajouter_onduleur(self, configurations:Dict[str,Dict[str,str]]) -> None:
@@ -1928,7 +1926,7 @@ class Repartiteur(TacheFile):
             if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
         for element,valeur_str in valeurs.items():
-            self.changer_valeur_composant("onduleur", element, valeur_str)
+            self.changer_valeur_onduleur(element, valeur_str)
 
     def ajouter_equipements(self, configuration: Dict[str, Dict[str, str]], acces: Dict[str, Dict[str, str]], clients: List[TacheFile]) -> None:
         # Liste des équipements pilotés
@@ -2518,18 +2516,18 @@ def changer_valeur(donnee:Dict[str, str]):
     match categorie:
         case 'compteur':
             reponse = compteur.changer_valeur(element, valeur)
-            reponse = repartiteur.changer_valeur_composant(categorie, element, valeur)
+            reponse = repartiteur.changer_valeur_compteur(element, valeur)
         case 'onduleur':
             reponse = onduleur.changer_valeur(element, valeur)
-            reponse = repartiteur.changer_valeur_composant(categorie, element, valeur)
+            reponse = repartiteur.changer_valeur_onduleur(element, valeur)
         case 'meteo':
             reponse = suivi_meteo.changer_valeur(element, valeur)
         case 'installation':
             reponse = suivi_meteo.changer_valeur_installation(element, valeur)
-            repartiteur.changer_valeur_composant(categorie, element, valeur)
+            repartiteur.changer_valeur(element, valeur)
         case 'consommation de fond' | 'ariston' | 'wattpilot':
             reponse = repartiteur.changer_valeur_equipement(categorie, element, valeur)
-    if reponse:
+    if not reponse:
         configuration.changer_valeur(categorie, element, valeur)
 
 
