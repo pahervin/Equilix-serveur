@@ -1488,16 +1488,6 @@ class EtatCable(Enum):
                 return "Hors tension"
 
 
-    # def LoadMode.__str__(self):
-    #     match LoadMode(self.value):
-    #         case LoadMode.DEFAULT:
-    #             return 'Standard'
-    #         case LoadMode.ECO:
-    #             return 'Eco'
-    #         case LoadMode.NEXTTRIP:
-    #             return 'Next strip'
-
-
 class EquipementWattpilotFlex(EquipementMultiNiveaux):
 
     def __init__(self):
@@ -1529,8 +1519,10 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
             case "nom":
                 self.nom = valeur_str
             case "valeurs_courant":
-                valeurs_courant = ast.literal_eval(valeur_str)
-                self.niveaux_puissances = [float(courant_str)*TensionSecteur for courant_str in valeurs_courant]
+                valeurs_courant_str = ast.literal_eval(valeur_str)
+                valeurs_courant_dict = dict.fromkeys(valeurs_courant_str)
+                valeurs_courant = [float(courant) for courant in valeurs_courant_dict.keys()]
+                self.niveaux_puissances = [courant*TensionSecteur for courant in sorted(valeurs_courant)]
                 self.puissance_max = max(self.niveaux_puissances)
             case "priorite":
                 self.priorite = int(valeur_str)
