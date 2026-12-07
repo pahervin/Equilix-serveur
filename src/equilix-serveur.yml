@@ -28,12 +28,14 @@ onduleur:
     info: "Puissance nominale de l'onduleur"
     type: number
     format: '[1-9]\d*\.?\d+'
+    modele: 6000.0
     modifiable: True
   rendement:
     valeur: 0.95
     info: "Rendement de la conversion l'énergie photovoltaïque en courant alternatif"
     type: number
     format: '0.\d+'
+    modele: 0.95
     modifiable: True
   consommation:
     valeur: 350
@@ -41,6 +43,7 @@ onduleur:
     info: "Puissance maximale de fonctionnement de l'onduleur, en watt"
     type: number
     format: '[1-9]\d*'
+    modele: 320
     modifiable: True
   periode_suivi:
     valeur: 10
@@ -48,6 +51,7 @@ onduleur:
     info: "Période de scrutation de l'onduleur"
     type: number
     format: '[1-9]\d*'
+    modele: 10
     modifiable: False
 
 compteur:
@@ -80,6 +84,7 @@ compteur:
     info: "Puissance de l'abonnement au réseau électrique"
     type: number
     format: '[1-9]\d*\.?\d+'
+    modele: 6000.0
     modifiable: True
   tarif_heures_creuses:
     valeur: 0.1402
@@ -87,6 +92,7 @@ compteur:
     info: "Tarif de l'abonnement au réseau électrique, en heures creuses"
     type: number
     format: '0\.\d+'
+    modele: 0.1402
     modifiable: True
   tarif_heures_pleines:
     valeur: 0.2436
@@ -101,12 +107,14 @@ compteur:
     info: "Tarif de rachat de l'énergie photovoltaïque produite"
     type: number
     format: '0\.\d+'
+    modele: 0.1269
     modifiable: True
   heures_creuses:
     valeur: "[('00:04','06:04'),('12:34','14:34')]"
     info: "Plages horaires des heures creuses"
     type: text
     format: '\[(?P<periode>\((?P<HHMM>''(2[0-3])|([01]\d):[0-5]\d''),(?P=HHMM)\)(,(?P=periode))*\]'
+    modele: "[('00:04','06:04'),('12:34','14:34'),...]"
     modifiable: True
   periode_suivi:
     valeur: 10
@@ -114,6 +122,7 @@ compteur:
     info: "Période de scrutation du compteur"
     type: number
     format: '[1-9]\d*'
+    modele: 10
     modifiable: False
 
 meteo:
@@ -133,6 +142,7 @@ meteo:
     info: "Durée de calcul des prévisions métérologiques avant mise à disposition sur l'API"
     type: number
     format: '[1-9]\d*'
+    modele: 2700
     modifiable: True
 
 stockage:
@@ -154,6 +164,7 @@ installation:
     info: "Latitude de l'installation photovoltaïque (degré décimaux)"
     type: number
     format: '[+-]?[1-9]\d*\.?\d+'
+    modele: 48.44059
     modifiable: True
   longitude:
     valeur: -4.62259
@@ -161,6 +172,7 @@ installation:
     info: "Longitude de l'installation photovoltaïque (degré décimaux)"
     type: number
     format: '[+-]?[1-9]\d*\.?\d+'
+    modele: -4.62259
     modifiable: True
   inclinaison:
     valeur: 44
@@ -168,6 +180,7 @@ installation:
     info: "Inclinaison du champ photovoltaïque"
     type: number
     format: '[1-9]\d*'
+    modele: 44
     modifiable: True
   azimuth:
     valeur: -55
@@ -175,12 +188,14 @@ installation:
     info: "Azimut par rapport au sud du champ photovoltaïque"
     type: number
     format: '[+-]?[1-9]\d*'
+    modele: -55
     modifiable: True
   nb_panneaux:
     valeur: 20
     info: "Nombre de panneaux du champ photovoltaïque"
     type: number
     format: '[1-9]\d*'
+    modele: 20
     modifiable: True
   surface_panneau:
     valeur: 1.995
@@ -188,12 +203,14 @@ installation:
     info: "Surface unitaire d'un panneau photovoltaïque"
     type: number
     format: '[1-9]\d*\.?\d+'
+    modele: 1.995
     modifiable: True
   rendement_panneau:
     valeur: 0.225
     info: "Rendement des panneaux photovoltaïques"
     type: number
     format: '0\.\d+'
+    modele: .225
     modifiable: True
   puissance_crete:
     valeur: 450.0
@@ -201,6 +218,7 @@ installation:
     info:  "Puissance de crête d'un panneau photovoltaïque"
     type: number
     format: '[1-9]\d*\.?\d+'
+    modele: 450.0
     modifiable: True
   seuil_solaire_seul:
     valeur: 85
@@ -208,6 +226,7 @@ installation:
     info: "Seuil de rentabilité du fonctionnement en solaire seul par rapport au ratio du tarif de rachat sur le tarif heures creuses"
     type: number
     format: '[1-9]\d*'
+    modele: 85
     modifiable: True
   equipements:
     valeur: "['consommation de fond','ariston','wattpilot']"
@@ -227,6 +246,7 @@ consommation de fond:
     info: "Puissance de fond moyenne consommée par les équipements électriques non-piloté"
     type: number
     format: '[1-9]\d*\.?\d+'
+    modele: 350.0
     modifiable: True
   priorite:
     valeur: 0
@@ -248,6 +268,7 @@ ariston:
     info: "Capacité du chauffe-eau électrique"
     type: number
     format: '[1-9]\d*\.?\d+'
+    modele: 80.0
     modifiable: True
   puissance:
     valeur: 1500.0
@@ -255,6 +276,7 @@ ariston:
     info: "Puissance nominale du chauffe-eau électrique"
     type: number
     format: '[1-9]\d*\.?\d+'
+    modele: 1500.0
     modifiable: True
   temperature_max:
     valeur: 60.0
@@ -262,6 +284,7 @@ ariston:
     info: "Température maximale de l'eau chaude"
     type: number
     format: '[1-9]\d*\.?\d+'
+    modele: 60.0
     modifiable: True
   temperature_min:
     valeur: 48.0
@@ -269,6 +292,7 @@ ariston:
     info: "Température minimale de l'eau chaude"
     type: number
     format: '[1-9]\d*\.?\d+'
+    modele: 48.0
     modifiable: True
   periode_suivi:
     valeur: 300
@@ -283,6 +307,7 @@ ariston:
     info: "Pourcentage de puissance excédentaire disponible pour lancer la chauffe"
     type: number
     format: '[1-9]\d*\.?\d+'
+    modele: 5.0
     modifiable: True
   periode_analyse:
     valeur: 7
@@ -290,6 +315,7 @@ ariston:
     info: "Nombre de jours analysés pour définir l'anticipation de la chauffe de l'eau"
     type: number
     format: '[1-9]\d*'
+    modele: 7
     modifiable: True
   priorite:
     valeur: 1
@@ -309,6 +335,7 @@ wattpilot:
     info: "Liste des valeurs de courant de recharge"
     type: text
     format: '\[\d+(, ?\d+)+\]'
+    modele: "[6,7,8,9,10,11,12,...]"
     modifiable: True
   priorite:
     valeur: 2
