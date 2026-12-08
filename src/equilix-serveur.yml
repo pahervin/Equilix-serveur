@@ -101,7 +101,7 @@ compteur:
     format: 0\.\d+
     modifiable: true
   tarif_rachat:
-    valeur: '0.1268'
+    valeur: '0.1269'
     unite: €
     info: Tarif de rachat de l'énergie photovoltaïque produite
     type: number
@@ -112,7 +112,7 @@ compteur:
     valeur: '[("00:04","06:04"),("12:34","14:34")]'
     info: Plages horaires des heures creuses
     type: text
-    format: \[(?P<periode>\((?P<HHMM>"(2[0-3])|([01]\d):[0-5]\d"),(?P=HHMM)\)(,(?P=periode))*\]
+    format: '\[(,?\((,?"((2[0-3])|([01]\d)):[0-5]\d"){2}\))+\]'
     modele: '[("00:04","06:04"),("12:34","14:34"),...]'
     modifiable: true
   periode_suivi:
