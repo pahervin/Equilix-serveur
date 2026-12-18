@@ -99,9 +99,10 @@ compteur:
     info: Tarif de l'abonnement au réseau électrique, en heures pleines
     type: number
     format: 0\.\d+
+    modele: 0.2436
     modifiable: true
   tarif_rachat:
-    valeur: '0.1269'
+    valeur: 0.1269
     unite: €
     info: Tarif de rachat de l'énergie photovoltaïque produite
     type: number
@@ -112,7 +113,7 @@ compteur:
     valeur: '[("00:04","06:04"),("12:34","14:34")]'
     info: Plages horaires des heures creuses
     type: text
-    format: '\[(,?\((,?"((2[0-3])|([01]\d)):[0-5]\d"){2}\))+\]'
+    format: \[(,?\((,?"((2[0-3])|([01]\d)):[0-5]\d"){2}\))+\]
     modele: '[("00:04","06:04"),("12:34","14:34"),...]'
     modifiable: true
   periode_suivi:
@@ -274,14 +275,6 @@ ariston:
     format: '[1-9]\d*\.?\d+'
     modele: 1500.0
     modifiable: true
-  temperature_max:
-    valeur: 60.0
-    unite: °C
-    info: Température maximale de l'eau chaude
-    type: number
-    format: '[1-9]\d*\.?\d+'
-    modele: 60.0
-    modifiable: true
   temperature_min:
     valeur: 48.0
     unite: °C
@@ -290,17 +283,18 @@ ariston:
     format: '[1-9]\d*\.?\d+'
     modele: 48.0
     modifiable: true
-  periode_suivi:
-    valeur: 300
-    unite: s
-    info: Période de scrutation de l'état du chauffe-eau
+  temperature_max:
+    valeur: 60.0
+    unite: °C
+    info: Température maximale de l'eau chaude
     type: number
-    format: '[1-9]\d*'
-    modifiable: false
+    format: '[1-9]\d*\.?\d+'
+    modele: 60.0
+    modifiable: true
   marge_activation:
     valeur: 5.0
     unite: '%'
-    info: Pourcentage de puissance excédentaire disponible pour lancer la chauffe
+    info: Pourcentage de puissance excédentaire nécessaire pour lancer la chauffe
     type: number
     format: '[1-9]\d*\.?\d+'
     modele: 5.0
@@ -313,6 +307,13 @@ ariston:
     format: '[1-9]\d*'
     modele: 7
     modifiable: true
+  periode_suivi:
+    valeur: 300
+    unite: s
+    info: Période de scrutation de l'état du chauffe-eau
+    type: number
+    format: '[1-9]\d*'
+    modifiable: false
   priorite:
     valeur: 1
     info: Priorité de la chauffe de l'eau
@@ -325,12 +326,20 @@ wattpilot:
     info: Nom affiché de la borne de recharge Wattpilot Flex
     type: text
     modifiable: false
-  valeurs_courant:
-    valeur: '[6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25]'
-    info: Liste des valeurs de courant de recharge
-    type: text
-    format: \[\d+(, ?\d+)+\]
-    modele: '[6,7,8,9,10,11,12,...]'
+  courant_min:
+    valeur: 6
+    unite: A
+    info: Courant minimum de recharge
+    type: number
+    format: '[1-9]\d*'
+    modifiable: false
+  courant_max:
+    valeur: 25
+    unite: A
+    info: Courant maximum de recharge
+    type: number
+    format: '[1-9]\d*'
+    modele: '25'
     modifiable: true
   priorite:
     valeur: 2

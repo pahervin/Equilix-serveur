@@ -14,7 +14,7 @@ from datetime import datetime as dt, timezone, timedelta
 from enum import Enum
 from math import floor
 from operator import attrgetter
-from queue import Queue, Empty
+from queue import Queue, Empty, Full
 from threading import Thread, Semaphore, Event
 from tkinter.constants import VERTICAL
 from typing import Any, List, Dict
@@ -241,7 +241,13 @@ class Configuration(UserDict):
                 self[categorie] = configuration
 
     def changer_valeur(self, categorie, element, valeur):
-        self[categorie][element]['valeur'] = valeur
+        if self[categorie][element]['type'] == 'number':
+            if '.' in valeur:
+                self[categorie][element]['valeur'] = float(valeur)
+            else:
+                self[categorie][element]['valeur'] = int(valeur)
+        else:
+            self[categorie][element]['valeur'] = valeur
         with open(self.chemin_config,'w',encoding='utf-8') as fichier:
             yaml.safe_dump(self.data, fichier, allow_unicode=True, sort_keys=False)
 
@@ -294,21 +300,21 @@ class SuiviCompteur(SuiviPeriodique):
         self.semaphore.release()
         logger.info(f"Compteur configuré")
 
-    def changer_valeur(self, element, valeur_str) -> str|None:
+    def changer_valeur(self, element, valeur) -> str | None:
         match element:
             case "nom":
-                self.nom = valeur_str
+                self.nom = valeur
             case "adresse_ip":
-                self.adresse_ip = valeur_str
+                self.adresse_ip = valeur
             case "port_ip":
-                self.port = int(valeur_str)
+                self.port = int(valeur)
             case "modbus_id":
-                self.modbus_id = int(valeur_str)
+                self.modbus_id = int(valeur)
             case "puissance":
-                self.puissance_max = float(valeur_str)
+                self.puissance_max = float(valeur)
                 self.etat = {"Puissance installée":f"{round(self.puissance_max)} W"}
             case "periode_suivi":
-                self.periode = int(valeur_str)
+                self.periode = int(valeur)
         return None
 
     def run(self) -> None:
@@ -327,20 +333,23 @@ class SuiviCompteur(SuiviPeriodique):
                         self.client_sunspec.connect()
                     self.semaphore.acquire()
                     self.compteur.read()
-                    puissance = copy.deepcopy(self.compteur.W.value)
-                    cumul_consomme = copy.deepcopy(self.compteur.TotWhImp.value)
-                    cumul_injecte = copy.deepcopy(self.compteur.TotWhExp.value)
+                    puissance = self.compteur.W.value
+                    cumul_consomme = self.compteur.TotWhImp.value
+                    cumul_injecte = self.compteur.TotWhExp.value
                     self.releve = ReleveCompteur(int(echeance), puissance, cumul_consomme, cumul_injecte)
                     for client in self.clients:
                         if client:
-                            client.queue.put(self.releve)
+                            try:
+                                client.queue.put(self.releve)
+                            except Full as erreur:
+                                logger.exception(f"Compteur - La file du client {client.name} est pleine - {erreur}")
                     logger.debug(f"Compteur - puissance mesurée : {self.releve.puissance}")
                 except ModbusClientError as e:
-                    logger.error(f"Perte de communication avec le compteur {e}")
+                    logger.error(f"Compteur - Perte de communication - {e}")
                     # Tenter la reconnexion ModBus
                     self.client_sunspec.close()
                 except ConnectionError | SocketTimeoutError as e:
-                    logger.error(f"Perte de connexion avec le compteur {e}")
+                    logger.error(f"Compteur - Perte de connexion - {e}")
                     self.client_sunspec.close()
                 except Exception as e:
                     logger.error(f"Lecture de la puissance au compteur : {e}")
@@ -388,6 +397,7 @@ class SuiviOnduleur(SuiviPeriodique):
         self.onduleur = None
         self.regulateur = None
         self.releve:ReleveOnduleur = ReleveOnduleur()
+        self.tension:float = 0.0
         self.etat:Dict[str,str] = {}
 
     def configurer(self, configurations:Dict[str,Dict[str,str]]) -> None:
@@ -414,8 +424,7 @@ class SuiviOnduleur(SuiviPeriodique):
         self.semaphore.release()
         logger.info(f"Onduleur configuré")
 
-    def changer_valeur(self, element, valeur_str):
-        reponse = None
+    def changer_valeur(self, element, valeur_str) -> str|None:
         match element:
             case "nom":
                 self.nom = valeur_str
@@ -430,7 +439,7 @@ class SuiviOnduleur(SuiviPeriodique):
                 self.etat = {"Puissance installée":f"{round(self.puissance_max)} W"}
             case "periode_suivi":
                 self.periode = int(valeur_str)
-        return reponse
+        return None
 
     def run(self) -> None:
         logger.info("Lancement de la tache de suivi de l'onduleur")
@@ -448,19 +457,23 @@ class SuiviOnduleur(SuiviPeriodique):
                         self.client_sunspec.connect()
                     self.semaphore.acquire()
                     self.onduleur.read()
-                    puissance =  copy.deepcopy(self.onduleur.W.value)
-                    cumul = copy.deepcopy(self.onduleur.WH.value)
+                    puissance =  self.onduleur.W.value
+                    cumul = self.onduleur.WH.value
+                    self.tension = self.onduleur.PhVphA.value
                     self.releve = ReleveOnduleur(int(echeance), puissance, cumul)
                     for client in self.clients:
                         if client:
-                            client.queue.put(self.releve)
+                            try:
+                                client.queue.put(self.releve)
+                            except Full as erreur:
+                                logger.exception(f"Onduleur - La file du client {client.name} est pleine - {erreur}")
                     logger.debug(f"Onduleur - puissance produite : {self.releve.puissance}")
                 except ModbusClientError as e:
-                    logger.error(f"Perte de communication avec l'onduleur {e}")
+                    logger.error(f"Onduleur - Perte de communication - {e}")
                     # Tenter la reconnexion ModBus
                     self.client_sunspec.close()
                 except ConnectionError | SocketTimeoutError as e:
-                    logger.error(f"Perte de connexion avec l'onduleur {e}")
+                    logger.error(f"Onduleur - Perte de connexion - {e}")
                     self.client_sunspec.close()
                 except Exception as e:
                     logger.error(f"Lecture de la puissance produite : {e}")
@@ -477,6 +490,7 @@ class SuiviOnduleur(SuiviPeriodique):
 
     def lire_etat(self) -> Dict[str,str]:
         self.etat["Puissance produite"] = f"{round(self.releve.puissance)} W"
+        self.etat["Tension"] = f"{round(self.tension)} V"
         return self.etat
 
 
@@ -532,7 +546,6 @@ class SuiviMeteo(SuiviPeriodique):
             self.changer_valeur_installation(element, valeur_str)
 
     def changer_valeur(self, element, valeur_str) -> str|None:
-        reponse = None
         match element:
             case "nom":
                 self.nom = valeur_str
@@ -541,36 +554,36 @@ class SuiviMeteo(SuiviPeriodique):
             case "duree_calcul":
                 # Temps de calcul de prévisions météo sur OpenMeteo
                 self.duree_calcul = int(valeur_str)
-        return reponse
+        return None
 
     def changer_valeur_installation(self, element, valeur_str) -> str | None:
-        reponse = None
+        message:str|None = None
         match element:
             case "latitude":
                 valeur = float(valeur_str)
                 if LATITUDE_MIN < valeur < LATITUDE_MAX:
                     self.latitude = valeur
                 else:
-                    reponse = f'La latitude doit être comprise entre {LATITUDE_MIN}° et {LATITUDE_MAX}°'
+                    message = f'La latitude doit être comprise entre {LATITUDE_MIN}° et {LATITUDE_MAX}°'
             case "longitude":
                 valeur = float(valeur_str)
                 if LONGITUDE_MIN < valeur < LONGITUDE_MAX:
                     self.longitude = valeur
                 else:
-                    reponse = f'La longitude doit être comprise entre {LONGITUDE_MIN}° et {LONGITUDE_MAX}°'
+                    message = f'La longitude doit être comprise entre {LONGITUDE_MIN}° et {LONGITUDE_MAX}°'
             case "inclinaison":
                 valeur = int(valeur_str)
                 if 0 < valeur < VERTICAL:
                     self.inclinaison = valeur
                 else:
-                    reponse = f"L'inclinaison doit être comprise entre 0 et {VERTICAL}°"
+                    message = f"L'inclinaison doit être comprise entre 0 et {VERTICAL}°"
             case "azimuth":
                 valeur = int(valeur_str)
                 if -180 < valeur < 180:
                     self.azimuth = valeur
                 else:
-                    reponse = f"L'azimuth doit être comprise entre -180 et +180°"
-        return reponse
+                    message = f"L'azimuth doit être comprise entre -180 et +180°"
+        return message
 
     def lire_previsions(self, heure_prevision) -> List[Prevision]:
         """
@@ -634,7 +647,10 @@ class SuiviMeteo(SuiviPeriodique):
                     if len(previsions):
                         self.previsions = previsions
                         for client in self.clients:
-                            client.queue.put(previsions)
+                            try:
+                                client.queue.put(previsions)
+                            except Full as erreur:
+                                logger.exception(f"Météo - La file du client {client.name} est pleine - {erreur}")
                 except Exception as e:
                     logger.error(f"Tache meteo : {e}")
                 finally:
@@ -1115,13 +1131,13 @@ class EquipementMultiNiveaux(Equipement):
     """
     def __init__(self, taille_file: int = 1) -> None:
         super().__init__(taille_file)
-        self.niveaux_puissances:List[float] = []
+        self.niveaux_puissance:List[float] = []
         self.puissance_reservee:float = 0.0
 
     def reduire_puissance(self, puissance_disponible: float, datation, mode_energie: ModeEnergie) -> float:
         puissance_liberee:float = 0.0
         if puissance_disponible < 0.0 and self.en_fonctionnement:
-            for puissance in reversed(self.niveaux_puissances):
+            for puissance in reversed(self.niveaux_puissance):
                 # Rechercher le niveau qui annule la surconsommation
                 if puissance < self.puissance_reservee and self.puissance_reservee - puissance > -puissance_disponible:
                     puissance_liberee = self.puissance_reservee - puissance
@@ -1133,7 +1149,7 @@ class EquipementMultiNiveaux(Equipement):
         puissance_reservable:float = 0.0
         if puissance_disponible > 0.0 :
             # Affecter la puissance necessaire à l'équipement
-            for puissance in reversed(self.niveaux_puissances):
+            for puissance in reversed(self.niveaux_puissance):
                 if puissance > self.puissance_reservee and puissance - self.puissance_reservee < puissance_disponible:
                     puissance_reservable = puissance - self.puissance_reservee
                     self.puissance_reservee = puissance
@@ -1253,8 +1269,11 @@ class EquipementAriston(EquipementToutOuRien):
                 # Transmettre la nouvelle consigne de température
                 if self.temperature_jour != self.temperature_consigne and self.temperature_jour > self.temperature_min:
                     self.datation_consigne = datation
-                    action = Equipement.Action('temperature_consigne', self.temperature_jour)
-                    self.queue.put(action)
+                    try:
+                        action = Equipement.Action('temperature_consigne', self.temperature_jour)
+                        self.queue.put(action)
+                    except Full as erreur:
+                        logger.exception(f"Ariston - La file de l'équipement est pleine - {erreur}")
         self.semaphore.release()
         return self.demande_energie
 
@@ -1275,12 +1294,18 @@ class EquipementAriston(EquipementToutOuRien):
         else:
             if not self.en_fonctionnement and datation - self.datation_consigne >= self.periode_suivi:
                 self.datation_consigne = datation
-                action = Equipement.Action('suivi', datation)
-                self.queue.put(action)
+                try:
+                    action = Equipement.Action('suivi', datation)
+                    self.queue.put(action)
+                except Full as erreur:
+                    logger.exception(f"Ariston - La file de l'équipement est pleine - {erreur}")
         # Demander le rafraichissement de l'état
         if datation % self.periode_suivi == 0 and datation - self.datation_consigne >= self.periode_suivi:
-            action = Equipement.Action('suivi', datation)
-            self.queue.put(action)
+            try:
+                action = Equipement.Action('suivi', datation)
+                self.queue.put(action)
+            except Full as erreur:
+                logger.exception(f"Ariston - La file de l'équipement est pleine - {erreur}")
         self.semaphore.release()
         return puissance - self.puissance_utilisee
 
@@ -1365,8 +1390,11 @@ class EquipementAriston(EquipementToutOuRien):
             self.semaphore.acquire()
             if (puissance_liberee > 0.0 or mode_energie == ModeEnergie.Minimal) and self.temperature_consigne > self.temperature_min:
                 self.datation_consigne = datation
-                action = Equipement.Action('temperature_consigne',self.temperature_min)
-                self.queue.put(action)
+                try:
+                    action = Equipement.Action('temperature_consigne',self.temperature_min)
+                    self.queue.put(action)
+                except Full as erreur:
+                    logger.exception(f"Ariston - La file de l'équipement est pleine - {erreur}")
             else:
                 puissance_liberee = 0.0
         except Exception as e:
@@ -1393,6 +1421,8 @@ class EquipementAriston(EquipementToutOuRien):
                     self.datation_consigne = datation
                     action = Equipement.Action('temperature_consigne',self.temperature_jour)
                     self.queue.put(action)
+            except Full as erreur:
+                logger.exception(f"Ariston - La file de l'équipement est pleine - {erreur}")
             except Exception as e:
                 logger.error(f"{__class__}.{__name__} : {e}")
             finally:
@@ -1448,6 +1478,8 @@ class EquipementAriston(EquipementToutOuRien):
                         # Charger le profil de température d'utilisation de l'eau chaude
                         logger.info("Renouvellement du profil de température ECS")
                         self.charger_profil_temperature()
+                except Full as erreur:
+                    logger.exception(f"Ariston - La file du client {client.name} est pleine - {erreur}")
                 except Exception as e:
                     logger.error(f"Equipement Ariston : {e}")
                 finally:
@@ -1492,6 +1524,7 @@ class EtatCable(Enum):
 
 
 class EquipementWattpilotFlex(EquipementMultiNiveaux):
+    CourantMax = 32
     _singleton = None
     # Fonction de désabonnement à la 'callback' de Wattpilot
     _liberer = None
@@ -1506,6 +1539,8 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
         self.semaphore = Semaphore()
         self.adresse_ip:str = ""
         self.password:str = ""
+        self.courant_min:int = 0
+        self.courant_max:int = 0
         self.priorite = 0
         self._boucle = None
         self.etat_cable:EtatCable = EtatCable.Inconnu
@@ -1517,7 +1552,7 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
     def configurer(self, configurations:Dict[str,Dict[str,str]]) -> None:
         logger.info(f"Configuration de l'équipement Wattpilot Flex")
         valeurs = {cle: configuration['valeur'] for (cle, configuration) in configurations.items()}
-        for cle in ["nom","valeurs_courant","priorite"]:
+        for cle in ["nom","courant_min", "courant_max","priorite"]:
             if not cle in valeurs:
                 logger.fatal(f"{__class__.__name__} - clé de configuration manquante : {cle}")
         for element,valeur_str in valeurs.items():
@@ -1526,18 +1561,29 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
         self.priorite = int(valeurs["priorite"])
 
     def changer_valeur(self, element, valeur_str) -> str|None:
+        message:str|None = None
         match element:
             case "nom":
                 self.nom = valeur_str
-            case "valeurs_courant":
-                valeurs_courant_str = ast.literal_eval(valeur_str)
-                valeurs_courant_dict = dict.fromkeys(valeurs_courant_str)
-                valeurs_courant = [float(courant) for courant in valeurs_courant_dict.keys()]
-                self.niveaux_puissances = [courant*TensionSecteur for courant in sorted(valeurs_courant)]
-                self.puissance_max = max(self.niveaux_puissances)
+            case "courant_min":
+                self.courant_min = int(valeur_str)
+                message = self.changer_niveaux_puissance()
+            case "courant_max":
+                self.courant_max = int(valeur_str)
+                message = self.changer_niveaux_puissance()
             case "priorite":
                 self.priorite = int(valeur_str)
-        return None
+        return message
+
+    def changer_niveaux_puissance(self) -> str | None:
+        message:str|None = None
+        if self.courant_min and self.courant_max:
+            if self.courant_max >= self.courant_min and self.courant_max <= EquipementWattpilotFlex.CourantMax:
+                self.niveaux_puissance = [courant * TensionSecteur for courant in range (self.courant_min, self.courant_max + 1)]
+                self.puissance_max = max(self.niveaux_puissance)
+            else:
+                message = f"le courant_max doit être compris entre {self.courant_min} et {EquipementWattpilotFlex.CourantMax} A"
+        return message
 
     def acceder(self, acces:Dict[str,Any]) -> None:
         logger.info(f"Accès à l'équipement Wattpilot Flex")
@@ -1560,7 +1606,10 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
         self.semaphore.acquire()
         if self.equipement.connected:
             # Maintenir la connexion hors charge
-            self.queue.put(Equipement.Action("ct", "Délesteur"))
+            try:
+                self.queue.put(Equipement.Action("ct", "Délesteur"))
+            except Full as erreur:
+                logger.exception(f"Wattpilot Flex - la file de l'équipement est pleine - {erreur}")
             # Mettre jour les infos de l'équipement
             self.courant = self.equipement.current
             if self.equipement.car_connected:
@@ -1583,27 +1632,33 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
         self.semaphore.acquire()
         if self.mode != LoadMode.NEXTTRIP:
             # Définir le mode de charge en fonction du mode d'énergie
-            match mode_energie:
-                case ModeEnergie.HeureCreuseMajoritaire | ModeEnergie.HeureCreuseEtSolaire:
-                    # Basculer en mode Standard lorsque la puissance dépasse le seuil de fonctionnement
-                    if self.mode != LoadMode.DEFAULT and puissance_disponible > min(self.niveaux_puissances):
-                        self.queue.put(Equipement.Action("mode",LoadMode.DEFAULT))
-                        self.queue.put(Equipement.Action("puissance",min(self.niveaux_puissances)))
-                case ModeEnergie.SolaireSeul | ModeEnergie.SolaireMajoritaire:
-                    if self.mode != LoadMode.ECO:
-                        # Consommer tout le surplus solaire disponible via le mode ECO de l'équipement
-                        self.queue.put(Equipement.Action("mode",LoadMode.ECO))
-                        self.queue.put(Equipement.Action("puissance",max(self.niveaux_puissances)))
+            try:
+                match mode_energie:
+                    case ModeEnergie.HeureCreuseMajoritaire | ModeEnergie.HeureCreuseEtSolaire:
+                        # Basculer en mode Standard lorsque la puissance dépasse le seuil de fonctionnement
+                        if self.mode != LoadMode.DEFAULT and puissance_disponible > min(self.niveaux_puissance):
+                            self.queue.put(Equipement.Action("mode",LoadMode.DEFAULT))
+                            self.queue.put(Equipement.Action("puissance", min(self.niveaux_puissance)))
+                    case ModeEnergie.SolaireSeul | ModeEnergie.SolaireMajoritaire:
+                        if self.mode != LoadMode.ECO:
+                            # Consommer tout le surplus solaire disponible via le mode ECO de l'équipement
+                            self.queue.put(Equipement.Action("mode",LoadMode.ECO))
+                            self.queue.put(Equipement.Action("puissance", max(self.niveaux_puissance)))
+            except Full as erreur:
+                logger.exception(f"Wattpilot Flex - La file de l'équipement est pleine - {erreur}")
         # Réguler la puissance consommée lorsque l'équipement est en mode Standard
         if self.etat_charge == CarStatus.CHARGING and self.mode == LoadMode.DEFAULT:
             puissance_reservable = super().augmenter_puissance(puissance_disponible, datation, mode_energie)
-            if self.puissance_reservee > 0.0:
-                # Appliquer la puissance à l'équipement
-                if self.puissance_reservee != self.courant * TensionSecteur:
-                    self.queue.put(Equipement.Action("puissance",self.puissance_reservee))
-            else:
-                # Basculer en mode ECO, en cas puissance disponible insuffisante
-                self.queue.put(Equipement.Action("mode",LoadMode.ECO))
+            try:
+                if self.puissance_reservee > 0.0:
+                    # Appliquer la puissance à l'équipement
+                    if self.puissance_reservee != self.courant * TensionSecteur:
+                        self.queue.put(Equipement.Action("puissance",self.puissance_reservee))
+                else:
+                    # Basculer en mode ECO, en cas puissance disponible insuffisante
+                    self.queue.put(Equipement.Action("mode",LoadMode.ECO))
+            except Full as erreur:
+                logger.exception(f"Wattpilot Flex - La file de l'équipement est pleine - {erreur}")
         self.semaphore.release()
         return puissance_reservable
 
@@ -1801,7 +1856,7 @@ class Repartiteur(TacheFile):
             self.changer_valeur(element, valeur_str)
 
     def changer_valeur(self, element, valeur_str) -> str | None:
-        reponse = None
+        message:str|None = None
         match element:
             case "nb_panneaux":
                 valeur = int(valeur_str)
@@ -1817,7 +1872,7 @@ class Repartiteur(TacheFile):
                     self.rendement_panneau = valeur
                     self.changer_rendement_surface()
                 else:
-                    reponse = f"Le rendement des panneau doit être compris entre 0.0 et 1.0"
+                    message = f"Le rendement des panneau doit être compris entre 0.0 et 1.0"
             case "puissance_crete":
                 valeur = int(valeur_str)
                 self.puissance_crete = valeur
@@ -1827,17 +1882,17 @@ class Repartiteur(TacheFile):
                     self.seuil_solaire_seul = valeur
                     self.changer_rentabilite_heures_creuses()
                 else:
-                    reponse = f"Le seuil doit être compris entre 0.0 et 100.0%"
+                    message = f"Le seuil doit être compris entre 0.0 et 100.0%"
             case "equipements":
                 self.liste_equipements = valeur_str
-        return reponse
+        return message
 
     def changer_rendement_surface(self ):
         if self.nb_panneaux and self.surface_panneau and self.rendement_panneau:
             self.rendement_surface = self.nb_panneaux * self.surface_panneau * self.rendement_panneau
 
     def changer_valeur_compteur(self, element, valeur_str) -> str | None:
-        reponse = None
+        message:str|None = None
         match element:
             case "puissance":
                 valeur = float(valeur_str)
@@ -1854,11 +1909,11 @@ class Repartiteur(TacheFile):
                 self.tarif_rachat = valeur
                 self.changer_rentabilite_heures_creuses()
             case "heures_creuses":
-                reponse = self.changer_heures_creuses(valeur_str)
-        return reponse
+                message = self.changer_heures_creuses(valeur_str)
+        return message
 
     def changer_valeur_onduleur(self, element, valeur_str) -> str | None:
-        reponse = None
+        message:str|None = None
         match element:
             case "puissance":
                 valeur = float(valeur_str)
@@ -1869,35 +1924,38 @@ class Repartiteur(TacheFile):
                     self.rendement_onduleur = valeur
                     self.changer_rentabilite_heures_creuses()
                 else:
-                    reponse = f"Le seuil doit être compris entre 0.0 et 1.0"
+                    message = f"Le seuil doit être compris entre 0.0 et 1.0"
             case "consommation":
                 valeur = float(valeur_str)
                 self.consommation_onduleur = valeur
-        return reponse
+        return message
 
     def changer_rentabilite_heures_creuses(self):
         if self.tarif_rachat and self.tarif_heures_creuses and self.seuil_solaire_seul:
             self.heures_creuses_rentables:bool = (self.tarif_rachat / self.tarif_heures_creuses) > self.seuil_solaire_seul/100.0
 
     def changer_heures_creuses(self, valeur_str:str) -> str | None:
-        reponse = None
+        message:str|None = None
         heures_creuses = []
-        heures_creuses_str = ast.literal_eval(valeur_str)
-        for periode_str in heures_creuses_str:
-            periode:List[int] = []
-            for horaire_str in periode_str:
-                horaire = time.strptime(horaire_str, "%H:%M")
-                periode.append(horaire.tm_hour * SecondesParHeure + horaire.tm_min * SecondesParMinute)
-            heures_creuses.append(periode)
+        try:
+            heures_creuses_str = ast.literal_eval(valeur_str)
+            for periode_str in heures_creuses_str:
+                periode:List[int] = []
+                for horaire_str in periode_str:
+                    horaire = time.strptime(horaire_str, "%H:%M")
+                    periode.append(horaire.tm_hour * SecondesParHeure + horaire.tm_min * SecondesParMinute)
+                heures_creuses.append(periode)
+        except ValueError as erreur:
+            message = f"Format non conforme au modèle"
         periode_precedente = None
         for periode in heures_creuses:
             if periode_precedente and periode_precedente[1] > periode[0] :
-                reponse = f"Les périodes d'heures creuses ne doivent pas se chevaucher"
+                message = f"Les périodes d'heures creuses ne doivent pas se chevaucher"
                 break
             periode_precedente = periode
-        if not reponse:
+        if not message:
             self.heures_creuses = heures_creuses
-        return reponse
+        return message
 
     def changer_valeur_equipement(self, nom_equipement, element:str, valeur_str:str) -> str | None:
         for equipement in self.equipements:
@@ -2268,7 +2326,10 @@ class SuiviPuissance(TacheFile):
                     if self.complet:
                         # Diffuser les puissances relevées
                         for client in self.clients:
-                            client.queue.put(self.puissance)
+                            try:
+                                client.queue.put(self.puissance)
+                            except Full as erreur:
+                                logger.exception(f"SuiviPuissance - La file du client {client.name} est pleine - {erreur}")
                     self.semaphore.release()
             except Exception as e:
                 logger.error(f"Tache puissance : {e}")
@@ -2326,7 +2387,10 @@ class SuiviEnergie(TacheFile):
                     if self.complet:
                         # Diffuser les cumuls d'énergie
                         for client in self.clients:
-                            client.queue.put(self.cumul)
+                            try:
+                                client.queue.put(self.cumul)
+                            except Full as erreur:
+                                logger.exception(f"SuiviEnergie - La file du client {client.name} est pleine - {erreur}")
                         # Mémoriser les derniers cumuls
                         self.derniers_cumuls.append(self.cumul)
                         while len(self.derniers_cumuls) > DureePrevisionPassee+1:
@@ -2465,71 +2529,75 @@ def accueillir() -> str:
     return "Equilix API"
 
 @rest.get("/puissance/datation")
-def lire_datation_puissance() -> int:
+async def lire_datation_puissance() -> int:
     return compteur.releve.datation
 
 @rest.get("/puissance/installee/toutes")
-def lire_puissances_installees() -> Dict[str, float]:
+async def lire_puissances_installees() -> Dict[str, float]:
     return compteur.lire_puissance_installee() | onduleur.lire_puissance_installee() | repartiteur.lire_puissances_installees()
 
 @rest.get("/puissance/instantanee/toutes")
-def lire_puissances_instantanees() -> Dict[str, float]:
+async def lire_puissances_instantanees() -> Dict[str, float]:
     return compteur.lire_puissance_instantanee() | onduleur.lire_puissance_instantanee() | repartiteur.puissances_instantanees
 
 @rest.get("/energie/estimee/toutes")
-def lire_energies_estimees() -> Dict[int, float]:
+async def lire_energies_estimees() -> Dict[int, float]:
     return repartiteur.lire_energies_estimees()
 
 @rest.get("/energie/planifiee/toutes")
-def lire_energies_planifiees() -> Dict[int, float]:
+async def lire_energies_planifiees() -> Dict[int, float]:
     return repartiteur.lire_energies_planifiees()
 
 @rest.get("/energie/dernieres")
-def lire_energies_planifiees() -> List[Cumuls]:
+async def lire_energies_planifiees() -> List[Cumuls]:
     return suivi_energie.lire_dernieres_energies()
 
 @rest.get("/energie/instantanee/toutes")
-def lire_energies_jour() -> Dict[str, float]:
+async def lire_energies_jour() -> Dict[str, float]:
     return suivi_energie.lire_energie_jour()
 
 @rest.get("/eau_chaude/planifiee/toutes")
-def lire_profil_eau_chaude() -> Dict[int, float]:
+async def lire_profil_eau_chaude() -> Dict[int, float]:
     return repartiteur.lire_profil_eau_chaude()
 
 @rest.get("/etat/global")
-def lire_etat_global() -> Dict[str, Any]:
+async def lire_etat_global() -> Dict[str, Any]:
     maintenant = dt.now(tz=timezone.utc).timestamp()
     return {"Installation":{"Energies":repartiteur.etat_energie,compteur.nom:compteur.lire_etat(),onduleur.nom:onduleur.lire_etat(),suivi_meteo.nom:suivi_meteo.lire_etat(int(maintenant))},
         "Equipements":repartiteur.lire_etat()}
 
 @rest.get("/configuration/toutes")
-def lire_configurations() -> Dict[str,Dict[str,Dict[str,Any]]]:
+async def lire_configurations() -> Dict[str,Dict[str,Dict[str,Any]]]:
     return configuration
 
 @rest.put("/configuration/valeur")
-def changer_valeur(donnee:Dict[str, str]):
+async def changer_valeur(donnee:Dict[str, str]):
     categorie = donnee['categorie']
     element = donnee['element']
     valeur = donnee['valeur']
     logger.info(f"Modification de la configuration - {categorie}-{element} = {valeur}")
-    reponse = None
+    message:str|None = None
     match categorie:
         case 'compteur':
-            reponse = compteur.changer_valeur(element, valeur)
-            reponse = repartiteur.changer_valeur_compteur(element, valeur)
+            message = compteur.changer_valeur(element, valeur)
+            message += repartiteur.changer_valeur_compteur(element, valeur)
         case 'onduleur':
-            reponse = onduleur.changer_valeur(element, valeur)
-            reponse = repartiteur.changer_valeur_onduleur(element, valeur)
+            message = onduleur.changer_valeur(element, valeur)
+            message += repartiteur.changer_valeur_onduleur(element, valeur)
         case 'meteo':
-            reponse = suivi_meteo.changer_valeur(element, valeur)
+            message = suivi_meteo.changer_valeur(element, valeur)
         case 'installation':
-            reponse = suivi_meteo.changer_valeur_installation(element, valeur)
+            message = suivi_meteo.changer_valeur_installation(element, valeur)
             repartiteur.changer_valeur(element, valeur)
         case 'consommation de fond' | 'ariston' | 'wattpilot':
-            reponse = repartiteur.changer_valeur_equipement(categorie, element, valeur)
-    if not reponse:
+            message = repartiteur.changer_valeur_equipement(categorie, element, valeur)
+    reponse = None
+    if message:
+        reponse = {'état': False, 'message': message}
+    else:
         configuration.changer_valeur(categorie, element, valeur)
-
+        reponse = {'état': True, 'message': ''}
+    return reponse
 
 if __name__ == "__main__":
     # Définir le répertoire de travail
