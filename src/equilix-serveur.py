@@ -300,7 +300,7 @@ class SuiviCompteur(SuiviPeriodique):
         self.semaphore.release()
         logger.info(f"Compteur configuré")
 
-    def changer_valeur(self, element, valeur) -> str | None:
+    def changer_valeur(self, element, valeur) -> str:
         match element:
             case "nom":
                 self.nom = valeur
@@ -315,7 +315,7 @@ class SuiviCompteur(SuiviPeriodique):
                 self.etat = {"Puissance installée":f"{round(self.puissance_max)} W"}
             case "periode_suivi":
                 self.periode = int(valeur)
-        return None
+        return ""
 
     def run(self) -> None:
         logger.info("Lancement de la tache de suivi du compteur")
@@ -424,7 +424,7 @@ class SuiviOnduleur(SuiviPeriodique):
         self.semaphore.release()
         logger.info(f"Onduleur configuré")
 
-    def changer_valeur(self, element, valeur_str) -> str|None:
+    def changer_valeur(self, element, valeur_str) -> str:
         match element:
             case "nom":
                 self.nom = valeur_str
@@ -439,7 +439,7 @@ class SuiviOnduleur(SuiviPeriodique):
                 self.etat = {"Puissance installée":f"{round(self.puissance_max)} W"}
             case "periode_suivi":
                 self.periode = int(valeur_str)
-        return None
+        return ""
 
     def run(self) -> None:
         logger.info("Lancement de la tache de suivi de l'onduleur")
@@ -545,7 +545,7 @@ class SuiviMeteo(SuiviPeriodique):
         for element,valeur_str in valeurs.items():
             self.changer_valeur_installation(element, valeur_str)
 
-    def changer_valeur(self, element, valeur_str) -> str|None:
+    def changer_valeur(self, element, valeur_str) -> str:
         match element:
             case "nom":
                 self.nom = valeur_str
@@ -554,10 +554,10 @@ class SuiviMeteo(SuiviPeriodique):
             case "duree_calcul":
                 # Temps de calcul de prévisions météo sur OpenMeteo
                 self.duree_calcul = int(valeur_str)
-        return None
+        return ""
 
-    def changer_valeur_installation(self, element, valeur_str) -> str | None:
-        message:str|None = None
+    def changer_valeur_installation(self, element, valeur_str) -> str:
+        message:str = ""
         match element:
             case "latitude":
                 valeur = float(valeur_str)
@@ -1054,7 +1054,7 @@ class EquipementsNonPilotes(Equipement):
         for element,valeur_str in valeurs.items():
             self.changer_valeur(element, valeur_str)
 
-    def changer_valeur(self, element, valeur_str) -> str|None:
+    def changer_valeur(self, element, valeur_str) -> str:
         match element:
             case "nom":
                 self.nom = valeur_str
@@ -1065,7 +1065,7 @@ class EquipementsNonPilotes(Equipement):
                 self.etat["Consommation de fond"] = f"{round(self.puissance_max)} W"
             case "priorite":
                 self.priorite = int(valeur_str)
-        return None
+        return ""
 
     def estimer_demande(self, datation:int|None) -> float:
         return self.demande_energie
@@ -1193,7 +1193,7 @@ class EquipementAriston(EquipementToutOuRien):
         for element,valeur_str in valeurs.items():
             self.changer_valeur(element, valeur_str)
 
-    def changer_valeur(self, element, valeur_str) -> str|None:
+    def changer_valeur(self, element, valeur_str) -> str:
         match element:
             case "nom":
                 self.nom = valeur_str
@@ -1216,7 +1216,7 @@ class EquipementAriston(EquipementToutOuRien):
                 self.periode_analyse = int(valeur_str)
             case "priorite":
                 self.priorite = int(valeur_str)
-        return None
+        return ""
 
     def changer_puissance_demarrage(self):
         if self.puissance_max and self.marge_activation:
@@ -1560,8 +1560,8 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
         self.nom = valeurs["nom"]
         self.priorite = int(valeurs["priorite"])
 
-    def changer_valeur(self, element, valeur_str) -> str|None:
-        message:str|None = None
+    def changer_valeur(self, element, valeur_str) -> str:
+        message:str = ""
         match element:
             case "nom":
                 self.nom = valeur_str
@@ -1575,8 +1575,8 @@ class EquipementWattpilotFlex(EquipementMultiNiveaux):
                 self.priorite = int(valeur_str)
         return message
 
-    def changer_niveaux_puissance(self) -> str | None:
-        message:str|None = None
+    def changer_niveaux_puissance(self) -> str:
+        message:str = ""
         if self.courant_min and self.courant_max:
             if self.courant_max >= self.courant_min and self.courant_max <= EquipementWattpilotFlex.CourantMax:
                 self.niveaux_puissance = [courant * TensionSecteur for courant in range (self.courant_min, self.courant_max + 1)]
@@ -1855,8 +1855,8 @@ class Repartiteur(TacheFile):
         for element,valeur_str in valeurs.items():
             self.changer_valeur(element, valeur_str)
 
-    def changer_valeur(self, element, valeur_str) -> str | None:
-        message:str|None = None
+    def changer_valeur(self, element, valeur_str) -> str:
+        message:str = ""
         match element:
             case "nb_panneaux":
                 valeur = int(valeur_str)
@@ -1891,8 +1891,8 @@ class Repartiteur(TacheFile):
         if self.nb_panneaux and self.surface_panneau and self.rendement_panneau:
             self.rendement_surface = self.nb_panneaux * self.surface_panneau * self.rendement_panneau
 
-    def changer_valeur_compteur(self, element, valeur_str) -> str | None:
-        message:str|None = None
+    def changer_valeur_compteur(self, element, valeur_str) -> str:
+        message:str = ""
         match element:
             case "puissance":
                 valeur = float(valeur_str)
@@ -1912,8 +1912,8 @@ class Repartiteur(TacheFile):
                 message = self.changer_heures_creuses(valeur_str)
         return message
 
-    def changer_valeur_onduleur(self, element, valeur_str) -> str | None:
-        message:str|None = None
+    def changer_valeur_onduleur(self, element, valeur_str) -> str:
+        message:str = ""
         match element:
             case "puissance":
                 valeur = float(valeur_str)
@@ -1934,8 +1934,8 @@ class Repartiteur(TacheFile):
         if self.tarif_rachat and self.tarif_heures_creuses and self.seuil_solaire_seul:
             self.heures_creuses_rentables:bool = (self.tarif_rachat / self.tarif_heures_creuses) > self.seuil_solaire_seul/100.0
 
-    def changer_heures_creuses(self, valeur_str:str) -> str | None:
-        message:str|None = None
+    def changer_heures_creuses(self, valeur_str:str) -> str:
+        message:str = ""
         heures_creuses = []
         try:
             heures_creuses_str = ast.literal_eval(valeur_str)
@@ -1957,7 +1957,7 @@ class Repartiteur(TacheFile):
             self.heures_creuses = heures_creuses
         return message
 
-    def changer_valeur_equipement(self, nom_equipement, element:str, valeur_str:str) -> str | None:
+    def changer_valeur_equipement(self, nom_equipement, element:str, valeur_str:str) -> str:
         for equipement in self.equipements:
             if isinstance(equipement, EquipementsNonPilotes) and nom_equipement == "consommation de fond":
                 equipement.changer_valeur(element, valeur_str)
@@ -2576,7 +2576,7 @@ async def changer_valeur(donnee:Dict[str, str]):
     element = donnee['element']
     valeur = donnee['valeur']
     logger.info(f"Modification de la configuration - {categorie}-{element} = {valeur}")
-    message:str|None = None
+    message:str = ""
     match categorie:
         case 'compteur':
             message = compteur.changer_valeur(element, valeur)
@@ -2596,7 +2596,7 @@ async def changer_valeur(donnee:Dict[str, str]):
         reponse = {'état': False, 'message': message}
     else:
         configuration.changer_valeur(categorie, element, valeur)
-        reponse = {'état': True, 'message': ''}
+        reponse = {'état': True, 'message': f"{element} modifié"}
     return reponse
 
 if __name__ == "__main__":
