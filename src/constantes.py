@@ -1,0 +1,15 @@
+VERTICAL = 90
+LATITUDE_MAX = 90.0
+LATITUDE_MIN = -90.0
+LONGITUDE_MIN = -180
+LONGITUDE_MAX = 180
+SecondesParHeure:int = 3600
+QuartHeureParHeure:int = 4
+SecondesParQuartHeure:int = SecondesParHeure // QuartHeureParHeure
+SecondesParMinute:int = 60
+HeuresParJour:int = 24
+SecondesParJour:int = (HeuresParJour * SecondesParHeure)
+GrammeParLitre:int = 1000
+WattsParKiloWatt = 1000.0
+JouleParGrammeKelvin:float = 4.18
+EnergieParDegreLitre:float = JouleParGrammeKelvin * GrammeParLitre / SecondesParHeure

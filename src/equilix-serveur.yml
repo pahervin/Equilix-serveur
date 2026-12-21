@@ -4,24 +4,6 @@ onduleur:
     info: Nom affiché de l'onduleur
     type: text
     modifiable: false
-  adresse_ip:
-    valeur: 192.168.1.25
-    info: Adresse TCP/IP de connexion à l'onduleur
-    type: text
-    format: (?P<octet>(25[0-5])|(2[0-4]\d)|(1?\d{,2}))(\.(?P=octet)){3}
-    modifiable: false
-  port_ip:
-    valeur: 502
-    info: Port TCP/IP de connexion à l'onduleur
-    type: number
-    format: '[1-9]\d+'
-    modifiable: false
-  modbus_id:
-    valeur: 1
-    info: Identifiant Modbus de connexion à l'onduleur
-    type: number
-    format: \d+
-    modifiable: false
   puissance:
     valeur: 6000.0
     unite: W
@@ -58,24 +40,6 @@ compteur:
     valeur: Abonnement
     info: Nom affiché du compteur
     type: text
-    modifiable: false
-  adresse_ip:
-    valeur: 192.168.1.25
-    info: Adresse TCP/IP de connexion au compteur
-    type: text
-    format: (?P<octet>(25[0-5])|(2[0-4]\d)|(1?\d{,2}))(\.(?P=octet)){3}
-    modifiable: false
-  port_ip:
-    valeur: 502
-    info: Port TCP/IP de connexion au compteur
-    type: number
-    format: '[1-9]\d*'
-    modifiable: false
-  modbus_id:
-    valeur: 200
-    info: Identifiant Modbus de connexion au compteur
-    type: number
-    format: '[1-9]\d*'
     modifiable: false
   puissance:
     valeur: 6000.0
@@ -276,7 +240,7 @@ ariston:
     modele: 1500.0
     modifiable: true
   temperature_min:
-    valeur: 48.0
+    valeur: 50.0
     unite: °C
     info: Température minimale de l'eau chaude
     type: number
@@ -284,7 +248,7 @@ ariston:
     modele: 48.0
     modifiable: true
   temperature_max:
-    valeur: 60.0
+    valeur: 65.0
     unite: °C
     info: Température maximale de l'eau chaude
     type: number
